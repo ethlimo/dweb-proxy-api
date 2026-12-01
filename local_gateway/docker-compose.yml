@@ -85,9 +85,9 @@ services:
       # TON gateway root FQDN. Must be an ENS-name-aware TON gateway: the resolver
       # returns <flattened-ens-name>.<TON_TARGET host>. The default sends TON traffic
       # to the third-party public gateway resistance.dog (see README).
-      - TON_TARGET=${TON_TARGET:-https://resistance.dog}
+      - TON_TARGET=${TON_TARGET:-https://resistance.dog:443}
       # TON Storage (bag) gateway
-      - TON_STORAGE_TARGET=${TON_STORAGE_TARGET:-https://bag.resistance.dog}
+      - TON_STORAGE_TARGET=${TON_STORAGE_TARGET:-https://bag.resistance.dog:443}
       # Enable TON Site (ADNL) contenthash resolution
       - TON_ENABLED=${TON_ENABLED:-true}
       # How long to keep domain resolution results cached (in seconds)
