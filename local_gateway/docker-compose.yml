@@ -18,7 +18,7 @@ services:
       - IPFS_GATEWAY_HOST=rainbow:8090
       - ARWEAVE_GATEWAY_HOST=wayfinder:3000
       - SWARM_GATEWAY_HOST=bee:1633
-      - TON_GATEWAY_HOST=${TON_GATEWAY_HOST:-tonutils-proxy:8080}
+      - TON_GATEWAY_HOST=${TON_GATEWAY_HOST:-resistance.dog:443}
     volumes:
       - ./caddy:/etc/caddy:ro
       - ./data:/data:Z777
@@ -82,8 +82,12 @@ services:
       - ARWEAVE_TARGET=http://wayfinder:3000
       # Swarm gateway target URL
       - SWARM_TARGET=http://bee:1633
-      # TON gateway target URL
-      - TON_TARGET=${TON_TARGET:-http://adnl:8080}
+      # TON gateway root FQDN. Must be an ENS-name-aware TON gateway: the resolver
+      # returns <flattened-ens-name>.<TON_TARGET host>. The default sends TON traffic
+      # to the third-party public gateway resistance.dog (see README).
+      - TON_TARGET=${TON_TARGET:-https://resistance.dog}
+      # TON Storage (bag) gateway
+      - TON_STORAGE_TARGET=${TON_STORAGE_TARGET:-https://bag.resistance.dog}
       # Enable TON Site (ADNL) contenthash resolution
       - TON_ENABLED=${TON_ENABLED:-true}
       # How long to keep domain resolution results cached (in seconds)
@@ -315,7 +319,11 @@ services:
   #  mem_limit: 256m      
   #  restart: unless-stopped
 
-  # TON Sites gateway (RLDP-HTTP TON proxy). Must accept host:port Host values.
+  # Optional self-hosted TON Sites gateway. It must map ENS-style hosts such as
+  # forum-dtonnet.eth.adnl to a TON Site; plain tonutils-proxy / rldp-http-proxy
+  # only resolve .ton and ADNL hashes and cannot do this. To use one, uncomment it,
+  # uncomment address=/adnl/172.20.0.60 in dns/dnsmasq.conf, and set
+  # TON_TARGET=http://adnl:8080 and TON_GATEWAY_HOST=tonutils-proxy:8080.
   #tonutils-proxy:
   #  image: <your-tonutils-proxy-image>
   #  command: ["--addr", "0.0.0.0:8080", "--no-http"]

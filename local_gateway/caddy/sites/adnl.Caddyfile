@@ -10,9 +10,14 @@
 	tls internal
 	import default-headers
 
+	# Strip the .localhost suffix: forum-dtonnet.eth.adnl.localhost -> forum-dtonnet.eth.adnl
+	map {http.request.host} {adnlhost} {
+		~^(.+)\.localhost$ {re.1}
+	}
+
 	route * {
 		vars gateway {$TON_GATEWAY_HOST}
-		vars adnlhost {labels.2}.adnl
+		vars adnlhost {adnlhost}
 		@https_upstream expression `{http.vars.gateway}.endsWith(":443")`
 
 		handle @https_upstream {
@@ -39,7 +44,7 @@
 
 	route * {
 		vars gateway {$TON_GATEWAY_HOST}
-		vars adnlhost {labels.1}.adnl
+		vars adnlhost {http.request.host}
 		@https_upstream expression `{http.vars.gateway}.endsWith(":443")`
 
 		handle @https_upstream {
