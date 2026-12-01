@@ -1,9 +1,17 @@
-import { ICacheService } from "dweb-api-types/cache";
-import { IRequestContext } from "dweb-api-types/request-context";
-import { ILoggerService } from "dweb-api-types/logger";
-import { ZodType } from "zod";
+import type { ICacheService } from "dweb-api-types/cache";
+import type { IRequestContext } from "dweb-api-types/request-context";
+import type { ILoggerService } from "dweb-api-types/logger";
+import type { ZodType } from "zod";
 
 export const DEFAULT_TTL = 24 * 60 * 60 * 1000; // 1 day in milliseconds
+
+// IDBRequest is not a Promise: awaiting it resolves immediately with the
+// request object and swallows request errors. Wrap it.
+const requestToPromise = <T>(req: IDBRequest<T>): Promise<T> =>
+  new Promise((resolve, reject) => {
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
 
 export class IndexedDbCacheService implements ICacheService {
   private db: IDBDatabase | null = null;
@@ -11,7 +19,8 @@ export class IndexedDbCacheService implements ICacheService {
 
   constructor(logger: ILoggerService) {
     this._logger = logger;
-    this.openDatabase();
+    // openDatabase logs its own failures
+    this.openDatabase().catch(() => {});
   }
 
   private async openDatabase(): Promise<void> {
@@ -64,7 +73,7 @@ export class IndexedDbCacheService implements ICacheService {
     try {
       const tx = this.db!.transaction("cache-store", "readwrite");
       const store = tx.objectStore("cache-store");
-      await store.put(data);
+      await requestToPromise(store.put(data));
       this._logger.debug("Data stored in cache", {
         origin: "IndexedDbCacheService",
         ...request,
@@ -90,7 +99,9 @@ export class IndexedDbCacheService implements ICacheService {
     try {
       const tx = this.db!.transaction("cache-store", "readonly");
       const store = tx.objectStore("cache-store");
-      const data = (await store.get(`${dbPrefix}-${key}`)) as unknown as
+      const data = (await requestToPromise(
+        store.get(`${dbPrefix}-${key}`),
+      )) as unknown as
         | {
             key: string;
             value: RT;
@@ -144,7 +155,7 @@ export class IndexedDbCacheService implements ICacheService {
     try {
       const tx = this.db!.transaction("cache-store", "readwrite");
       const store = tx.objectStore("cache-store");
-      await store.delete(`${dbPrefix}-${key}`);
+      await requestToPromise(store.delete(`${dbPrefix}-${key}`));
       this._logger.debug("Cache entry deleted", {
         origin: "IndexedDbCacheService",
         ...request,
@@ -216,7 +227,9 @@ export class IndexedDbCacheService implements ICacheService {
     try {
       const tx = this.db!.transaction("cache-store", "readonly");
       const store = tx.objectStore("cache-store");
-      const data = (await store.get(`${dbPrefix}-${key}`)) as unknown as
+      const data = (await requestToPromise(
+        store.get(`${dbPrefix}-${key}`),
+      )) as unknown as
         | {
             key: string;
             value: unknown;

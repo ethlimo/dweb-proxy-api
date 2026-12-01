@@ -1,117 +1,25 @@
-import { LoggerFactory, WarpFactory } from "warp-contracts";
 import { base32 } from "rfc4648";
-import { ILoggerService } from "dweb-api-types/logger";
-import { IRequestContext } from "dweb-api-types/request-context";
-import { IArweaveResolver } from "dweb-api-types/arweave";
+import type { ILoggerService } from "dweb-api-types/logger";
+import type { IRequestContext } from "dweb-api-types/request-context";
+import type { IArweaveResolver } from "dweb-api-types/arweave";
 
-LoggerFactory.INST.setOptions({ LogLevel: "none" });
-
+// arweave:// ids are used as they are. This used to read ANT (Arweave Name
+// Token) records by evaluating the SmartWeave contract behind the id with
+// warp, which runs contract source via `new Function` in this process with
+// `process` and `process.getBuiltinModule` reachable. The id comes from the ENS
+// contenthash, so any name owner could have had their own code executed
+// here. The warp gateway is also gone, so the lookup only added latency.
+// ponytail: interface kept as the seam for ANT/ArNS resolution via an
+// ar.io gateway, if that is ever wanted. Requirements and open questions:
+// notes/arweave-ant-resolution.md. Do not reintroduce warp.
 export class ArweaveResolver implements IArweaveResolver {
-  warp = WarpFactory.forMainnet({ inMemory: true, dbLocation: "./warpdb" });
-  _logger: ILoggerService;
-
-  constructor(logger: ILoggerService) {
-    this._logger = logger;
-  }
-
-  arweaveContractQuery = async (request: IRequestContext, tx_id: string) => {
-    try {
-      const contract = this.warp.pst(tx_id);
-
-      const state = await contract.readState();
-      return state;
-    } catch (error) {
-      this._logger.info("invalid arweave tx id", {
-        ...request,
-        origin: "arweaveContractQuery",
-        context: {
-          tx_id: tx_id,
-          error: error,
-        },
-      });
-      return undefined;
-    }
-  };
+  constructor(_logger: ILoggerService) {}
 
   resolveArweave = async (
-    request: IRequestContext,
+    _request: IRequestContext,
     tx_id: string,
-    ens_name: string,
-  ) => {
-    const state = await this.arweaveContractQuery(request, tx_id);
-    if (!state) {
-      return tx_id;
-    }
-    const records = (state.cachedValue.state as any).records || {};
-    const keys = Object.keys(records);
-    if (keys.length == 0) {
-      return tx_id;
-    }
-
-    var match: string | null = null;
-
-    //BUG: this uses longest prefix matching on the ens name, which means that it is technically incorrect
-    //     what we should be doing is requiring subdomains to be explicit to the ENS name
-    //     I don't know if there's a funny edge case here
-
-    keys.forEach((key: string) => {
-      if (ens_name.startsWith(key)) {
-        if (match == null || match.length < key.length) {
-          match = key;
-        }
-      }
-    });
-
-    if (match != null) {
-      const ret = records[match].transactionId;
-      if (typeof ret === "string") {
-        return ret;
-      } else {
-        this._logger.error(
-          //`resolveArweave: invalid record ${match} found for ${tx_id} ${ens_name}`,
-          "invalid arweave record found",
-          {
-            ...request,
-            origin: "resolveArweave",
-            context: {
-              match: match,
-              tx_id: tx_id,
-              ens_name: ens_name,
-            },
-          },
-        );
-      }
-    }
-
-    if (keys.indexOf("@") != -1) {
-      const ret = records["@"].transactionId as string;
-      if (typeof ret === "string") {
-        return ret;
-      } else {
-        this._logger.error("invalid arweave @ record found", {
-          ...request,
-          origin: "resolveArweave",
-          context: {
-            tx_id: tx_id,
-            ens_name: ens_name,
-            records,
-          },
-        });
-      }
-    }
-
-    this._logger.warn("no arweave @ record found", {
-      ...request,
-      origin: "resolveArweave",
-      context: {
-        tx_id: tx_id,
-        ens_name: ens_name,
-        records,
-      },
-    });
-
-    return tx_id;
-  };
+    _ens_name: string,
+  ) => tx_id;
 }
 
 export const arweaveTxIdToArweaveSandboxSubdomainId = async (

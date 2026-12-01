@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { IRequestContext } from "./request-context.js";
+import type { IRequestContext } from "./request-context.js";
 
 export const RECORD_CODEC_TYPE = z.enum([
   "ipfs-ns",
@@ -7,6 +7,7 @@ export const RECORD_CODEC_TYPE = z.enum([
   "arweave-ns",
   "swarm",
   "adnl",
+  "ton-storage",
 ]);
 
 /*

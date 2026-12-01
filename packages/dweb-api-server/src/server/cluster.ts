@@ -5,6 +5,11 @@ import { monitorEventLoopDelay } from "node:perf_hooks";
 import type { Server as NodeHttpServer } from "node:http";
 import type { ILoggerService } from "dweb-api-types/logger";
 import { withProcessLogger } from "./clusterLogger.js";
+import { describeError } from "../utils/index.js";
+import {
+  CLUSTER_CLIENT_RATE_KEY_ENV,
+  defaultClientRateKey,
+} from "./clientRateLimit.js";
 import {
   instrumentServer,
   startClusterMetricsServer,
@@ -61,12 +66,14 @@ if (
   DEFAULTS.requestTimeoutMs = DEFAULTS.headersTimeoutMs;
 }
 
-type WorkerHeartbeat = {
-  type: "heartbeat";
-  inflight: number;
-  sockets: number;
-  lagP99Ms: number;
-};
+type WorkerMessage =
+  | {
+      type: "heartbeat";
+      inflight: number;
+      sockets: number;
+      lagP99Ms: number;
+    }
+  | { type: "ready" };
 
 /** Sanitise a numeric option: returns `value` when it is a finite number >= `min`, otherwise `def`. */
 function sanitize(value: number, def: number, min: number = 1): number {
@@ -79,14 +86,15 @@ export function runClustered(
 ): () => void {
   const { logger, metricsPort = 0, ...numericOpts } = opts;
   const raw = { ...DEFAULTS, ...numericOpts };
-  const metricsEnabled = metricsPort > 0;
+  const metricsEnabled =
+    Number.isInteger(metricsPort) && metricsPort >= 1 && metricsPort <= 65_535;
   const onMetricsError = (err: Error) => {
     logger?.error("Metrics server error, metrics are not served", {
       origin: "cluster.ts",
       trace_id: "UNDEFINED_TRACE_ID",
       context: {
         errorMessage: err.message,
-        errorCode: (err as any)?.code,
+        errorCode: (err as NodeJS.ErrnoException).code,
         metricsPort,
       },
     });
@@ -128,14 +136,35 @@ export function runClustered(
   // process, run start() directly in the current process.
   if (!cluster.isPrimary || workerCount <= 1) {
     const cleanups: Array<() => void> = [];
-    if (cluster.isPrimary && metricsEnabled) {
-      const metricsServer = startLocalMetricsServer(
-        metricsPort,
-        onMetricsError,
-      );
-      cleanups.push(() => metricsServer.close());
-    }
-    void runWorker(start, o, metricsEnabled, logger, cleanups);
+    const onReady =
+      cluster.isPrimary && metricsEnabled
+        ? () => {
+            const metricsServer = startLocalMetricsServer(
+              metricsPort,
+              onMetricsError,
+            );
+            cleanups.push(() => {
+              if (metricsServer.listening) metricsServer.close();
+            });
+          }
+        : undefined;
+    // A failed start must not leave a process alive with nothing listening:
+    // log and exit so the cluster primary or container scheduler restarts it.
+    runWorker(start, o, metricsEnabled, logger, cleanups, onReady).catch(
+      (err: unknown) => {
+        const context = describeError(err);
+        if (logger) {
+          withProcessLogger(logger).error("worker failed to start", {
+            origin: "cluster.ts",
+            trace_id: "UNDEFINED_TRACE_ID",
+            context,
+          });
+        } else {
+          console.error("worker failed to start", context);
+        }
+        process.exit(1);
+      },
+    );
     // runWorker populates `cleanups` asynchronously (after its first await).
     // Callers must flush pending microtasks (e.g. via setImmediate) before
     // invoking this handle to guarantee all teardown callbacks are registered.
@@ -148,22 +177,31 @@ export function runClustered(
   // Primary process: fork `workerCount` workers and supervise them.
   cluster.schedulingPolicy = cluster.SCHED_RR;
 
-  const metricsServer = metricsEnabled
-    ? startClusterMetricsServer(metricsPort, onMetricsError)
-    : null;
+  // Start metrics only after a worker reports that its application listeners
+  // are bound. This makes an application listener win a port collision, so
+  // optional metrics fails without taking the application down.
+  let metricsServer: ReturnType<typeof startClusterMetricsServer> | null = null;
 
   const lastHeartbeat = new Map<number, number>();
   const restartTimestamps: number[] = [];
   let shuttingDown = false;
 
+  // One client rate limit key for every worker, including re-forked ones,
+  // so a client has one counter per instance rather than one per worker.
+  const clientRateKey = defaultClientRateKey().toString("hex");
+
   const forkWorker = () => {
-    const worker = cluster.fork();
+    const worker = cluster.fork({
+      [CLUSTER_CLIENT_RATE_KEY_ENV]: clientRateKey,
+    });
 
     lastHeartbeat.set(worker.id, Date.now());
 
-    worker.on("message", (msg: WorkerHeartbeat) => {
+    worker.on("message", (msg: WorkerMessage) => {
       if (msg?.type === "heartbeat") {
         lastHeartbeat.set(worker.id, Date.now());
+      } else if (msg?.type === "ready" && metricsEnabled && !metricsServer) {
+        metricsServer = startClusterMetricsServer(metricsPort, onMetricsError);
       }
     });
 
@@ -253,9 +291,11 @@ async function runWorker(
   metricsEnabled: boolean,
   logger?: ILoggerService,
   cleanups?: Array<() => void>,
+  onReady?: () => void,
 ): Promise<void> {
   const log = logger ? withProcessLogger(logger) : undefined;
   const servers = new Set<NodeHttpServer>();
+  const serverReady: Array<Promise<void>> = [];
   const lag = monitorEventLoopDelay({ resolution: 20 });
   lag.enable();
 
@@ -270,6 +310,26 @@ async function runWorker(
 
   const registerServer = (server: NodeHttpServer) => {
     servers.add(server);
+    serverReady.push(
+      server.listening
+        ? Promise.resolve()
+        : new Promise<void>((resolve, reject) => {
+            const cleanup = () => {
+              server.removeListener("listening", listening);
+              server.removeListener("error", failed);
+            };
+            const listening = () => {
+              cleanup();
+              resolve();
+            };
+            const failed = (error: Error) => {
+              cleanup();
+              reject(error);
+            };
+            server.once("listening", listening);
+            server.once("error", failed);
+          }),
+    );
     if (metricsEnabled) {
       instrumentServer(server);
     }
@@ -306,7 +366,7 @@ async function runWorker(
         context: {
           errorMessage: err instanceof Error ? err.message : String(err),
           errorStack: err instanceof Error ? err.stack : undefined,
-          errorCode: (err as any)?.code,
+          errorCode: (err as NodeJS.ErrnoException)?.code,
         },
       });
       process.exit(1);
@@ -314,16 +374,36 @@ async function runWorker(
   };
 
   await Promise.resolve(start(registerServer));
+  await Promise.all(serverReady);
+  onReady?.();
+  if (cluster.isWorker) {
+    process.send?.({ type: "ready" } satisfies WorkerMessage);
+  }
 
   const beat = setInterval(() => {
     const lagP99Ms = lag.percentile(99) / 1e6;
 
-    process.send?.({
-      type: "heartbeat",
-      inflight,
-      sockets,
-      lagP99Ms,
-    } satisfies WorkerHeartbeat);
+    process.send?.(
+      {
+        type: "heartbeat",
+        inflight,
+        sockets,
+        lagP99Ms,
+      } satisfies WorkerMessage,
+      undefined,
+      undefined,
+      // with a callback a closed IPC channel is reported here instead of
+      // being raised as an uncaught error on process
+      (err: Error | null) => {
+        if (err) {
+          log?.warn("heartbeat send failed", {
+            origin: "cluster.ts",
+            trace_id: "UNDEFINED_TRACE_ID",
+            context: describeError(err),
+          });
+        }
+      },
+    );
 
     const overloaded = inflight > o.maxInflight && lagP99Ms > o.maxLagMs;
 

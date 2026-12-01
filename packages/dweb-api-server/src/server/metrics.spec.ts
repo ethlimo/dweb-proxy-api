@@ -1,8 +1,9 @@
 import { describe, it } from "mocha";
 import { expect } from "chai";
+import sinon from "sinon";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
-import { register } from "prom-client";
+import { register } from "@prometheus-io/client";
 import { instrumentServer, startLocalMetricsServer } from "./metrics.js";
 import { runClustered } from "./cluster.js";
 
@@ -108,6 +109,45 @@ describe("metrics", function () {
       expect((error as any).code).to.equal("EADDRINUSE");
     } finally {
       taken.close();
+    }
+  });
+
+  it("keeps the application listener when metrics uses the same port", async function () {
+    const port = await freePort();
+    let server: http.Server | null = null;
+    let resolveMetricsError: (details: any) => void = () => {};
+    const metricsError = new Promise<any>((resolve) => {
+      resolveMetricsError = resolve;
+    });
+    const logger = {
+      debug: () => {},
+      info: () => {},
+      warn: () => {},
+      error: (message: string, details: any) => {
+        if (message === "Metrics server error, metrics are not served") {
+          resolveMetricsError(details);
+        }
+      },
+    };
+    const exit = sinon.stub(process, "exit");
+    const stop = runClustered(
+      (register) => {
+        server = app().listen(port, "127.0.0.1");
+        register(server);
+      },
+      { workers: 1, metricsPort: port, logger },
+    );
+
+    try {
+      await listening(server!);
+      const details = await metricsError;
+      expect(details.context.errorCode).to.equal("EADDRINUSE");
+      expect((await get(port, "/missing")).status).to.equal(404);
+      expect(exit.notCalled).to.equal(true);
+    } finally {
+      stop();
+      server!.close();
+      exit.restore();
     }
   });
 

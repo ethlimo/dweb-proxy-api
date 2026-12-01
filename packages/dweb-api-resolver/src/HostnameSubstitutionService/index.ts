@@ -1,8 +1,8 @@
-import {
+import type {
   HostnameSubstitutionConfiguration,
   IConfigHostnameSubstitution,
 } from "dweb-api-types/config";
-import { ILoggerService } from "dweb-api-types/logger";
+import type { ILoggerService } from "dweb-api-types/logger";
 import { punycodeDomainPartsToUnicode } from "../punycodeConverter/index.js";
 
 export interface IHostnameSubstitutionService {
@@ -62,15 +62,15 @@ export class HostnameSubstitutionService
       trace_id: "UNDEFINED_TRACE_ID",
     };
 
-    var host: URL;
-    var strip: boolean = false;
+    let host: URL;
+    let strip: boolean = false;
     try {
       host = new URL(url);
-    } catch (e) {
+    } catch {
       try {
         host = new URL("http://" + url);
         strip = true;
-      } catch (e) {
+      } catch {
         this._logger.info("Hostname can not be substituted, invalid URL", {
           ...logger_context,
           context: {
@@ -88,7 +88,7 @@ export class HostnameSubstitutionService
           hostname.substring(0, hostname.length - key.length) +
           this._configuration[key];
 
-        let recombined_hostname = new_hostname;
+        const recombined_hostname = new_hostname;
 
         this._logger.debug(
           `Substituted hostname ${hostname} -> ${recombined_hostname}`,
@@ -106,8 +106,7 @@ export class HostnameSubstitutionService
         const new_url = new URL(strip ? "https://" + url : url);
         new_url.host = recombined_hostname;
         new_url.protocol = "https:";
-        var ret;
-        ret = new_url.toString().substring("https://".length);
+        let ret = new_url.toString().substring("https://".length);
         while (ret.endsWith("/") && !url.endsWith("/")) {
           ret = ret.substring(0, ret.length - 1);
         }
@@ -127,8 +126,7 @@ export class HostnameSubstitutionService
     const new_url = new URL(host.toString());
     new_url.host = host.host;
     new_url.protocol = "https:";
-    var ret;
-    ret = new_url.toString().substring("https://".length);
+    let ret = new_url.toString().substring("https://".length);
     while (ret.endsWith("/") && !url.endsWith("/")) {
       ret = ret.substring(0, ret.length - 1);
     }

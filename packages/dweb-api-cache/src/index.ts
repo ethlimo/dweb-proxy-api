@@ -1,13 +1,13 @@
 import { Redis } from "ioredis";
 import { serialize } from "typeserializer";
 import NodeCache from "node-cache";
-import { ILoggerService } from "dweb-api-types/logger";
+import type { ILoggerService } from "dweb-api-types/logger";
 import redisMock from "ioredis-mock";
-import { IRequestContext } from "dweb-api-types/request-context";
-import { IRedisClient } from "dweb-api-types/redis";
-import { ICacheService, INamedMemoryCache } from "dweb-api-types/cache";
-import { ZodType } from "zod";
-import { ICacheConfig, IRedisConfig } from "dweb-api-types/config";
+import type { IRequestContext } from "dweb-api-types/request-context";
+import type { IRedisClient } from "dweb-api-types/redis";
+import type { ICacheService, INamedMemoryCache } from "dweb-api-types/cache";
+import type { ZodType } from "zod";
+import type { ICacheConfig, IRedisConfig } from "dweb-api-types/config";
 
 interface TheRedisPartsWeUse {
   get: typeof Redis.prototype.get;
@@ -95,6 +95,10 @@ export class MemoryCacheFactory {
 export class RedisClient extends AbstractRedisClient {
   constructor(configurationService: IRedisConfig) {
     const redis = new Redis(configurationService.getRedisConfig().getUrl());
+    // without a listener, ioredis only prints "Unhandled error event" to console
+    redis.on("error", (err) => {
+      console.error("[RedisClient] redis error event", err);
+    });
     super(redis, configurationService);
   }
 }
@@ -106,7 +110,7 @@ export class TestRedisClient extends AbstractRedisClient {
   proxy: AbstractRedisClient | null = null;
 
   constructor(configurationService: IRedisConfig) {
-    const redis = new (redisMock as any)();
+    const redis = new (redisMock as unknown as { new (): TheRedisPartsWeUse })();
     super(redis, configurationService);
   }
 
@@ -243,11 +247,10 @@ export class RedisCacheService implements ICacheService {
     const cacheConfig = this._configurationService.getCacheConfig();
     const cKey = `${dbPrefix}/${key}`;
     const defaultTtl = cacheConfig.getTtl();
-    let thunkCalled = false;
+    let ttl = defaultTtl;
     try {
-      var cachedValue = await this._redisClient.get(cKey);
+      const cachedValue = await this._redisClient.get(cKey);
       const redisTTL = await this._redisClient.ttl(cKey);
-      var ttl = defaultTtl;
 
       if (redisTTL && redisTTL >= 1) {
         ttl = Math.min(redisTTL, defaultTtl);
@@ -269,42 +272,9 @@ export class RedisCacheService implements ICacheService {
               },
             },
           );
-          cachedValue = null;
         }
       }
-
-      thunkCalled = true;
-      const result = await fThunk();
-      try {
-        this._logger.info("Setting cache value", {
-          ...request,
-          origin: "RedisCacheService",
-          context: {
-            key: cKey,
-            value: result,
-            ttl: ttl,
-          },
-        });
-        await this._redisClient.set(cKey, serialize(result), ttl);
-      } catch (e) {
-        this._logger.error("Failed to set cache value", {
-          ...request,
-          origin: "RedisCacheService",
-          context: {
-            key: cKey,
-            value: result,
-            ttl: ttl,
-            error: (e as any).message,
-          },
-        });
-      }
-      return result;
     } catch (e) {
-      // If fThunk itself failed there is no point in calling it again, the
-      // fallback below is only meant for when redis is unavailable.
-      if (thunkCalled) {
-        throw e;
-      }
       this._logger.error("received error when querying cache", {
         ...request,
         origin: "RedisCacheService",
@@ -313,8 +283,34 @@ export class RedisCacheService implements ICacheService {
           error: e,
         },
       });
-      return fThunk();
     }
+
+    // fThunk failures must propagate to the caller, not be retried here
+    const result = await fThunk();
+    try {
+      this._logger.info("Setting cache value", {
+        ...request,
+        origin: "RedisCacheService",
+        context: {
+          key: cKey,
+          value: result,
+          ttl: ttl,
+        },
+      });
+      await this._redisClient.set(cKey, serialize(result), ttl);
+    } catch (e) {
+      this._logger.error("Failed to set cache value", {
+        ...request,
+        origin: "RedisCacheService",
+        context: {
+          key: cKey,
+          value: result,
+          ttl: ttl,
+          error: e instanceof Error ? e.message : String(e),
+        },
+      });
+    }
+    return result;
   }
 
   public async getTtl(
@@ -327,7 +323,7 @@ export class RedisCacheService implements ICacheService {
   }
 }
 
-export class LocallyCachedRedisCacheService<T> implements ICacheService {
+export class LocallyCachedRedisCacheService implements ICacheService {
   _innerRedis: ICacheService;
   _innerMemoryCache: INamedMemoryCache;
   _logger: ILoggerService;
@@ -359,46 +355,48 @@ export class LocallyCachedRedisCacheService<T> implements ICacheService {
     const cacheConfig = this._configurationService.getCacheConfig();
     const cKey = `${dbPrefix}/${key}`;
     const defaultTtl = cacheConfig.getTtl();
-    let thunkCalled = false;
-    const trackedThunk = () => {
-      thunkCalled = true;
-      return fThunk();
-    };
 
+    let cachedValue;
     try {
-      const cachedValue = await this._innerMemoryCache.get<RT>(request, cKey);
-      if (cachedValue) {
-        this._logger.info(
-          "LocallyCachedRedisCacheService: returning cached value memory cache",
-          {
-            ...request,
-            origin: "LocallyCachedRedisCacheService",
-            context: {
-              key: cKey,
-              value: cachedValue,
-            },
+      cachedValue = await this._innerMemoryCache.get<RT>(request, cKey);
+    } catch (e) {
+      this._logger.error("memory cache read failed, treating as uncached", {
+        ...request,
+        origin: "LocallyCachedRedisCacheService",
+        context: {
+          key: cKey,
+          error: e,
+        },
+      });
+    }
+    if (cachedValue) {
+      this._logger.info(
+        "LocallyCachedRedisCacheService: returning cached value memory cache",
+        {
+          ...request,
+          origin: "LocallyCachedRedisCacheService",
+          context: {
+            key: cKey,
+            value: cachedValue,
           },
-        );
-        return cachedValue;
-      }
-
-      const result = await this._innerRedis.memoize<RT>(
-        request,
-        trackedThunk,
-        schema,
-        dbPrefix,
-        key,
+        },
       );
-      let ttl = defaultTtl;
-      try {
-        ttl = Math.min(
-          (await this._innerRedis.getTtl(request, dbPrefix, key)) || defaultTtl,
-          defaultTtl,
-        );
-      } catch {
-        // redis is unavailable, we already have the value so just keep it
-        // in memory with the default ttl
-      }
+      return cachedValue;
+    }
+
+    // fThunk failures must propagate to the caller, not be retried here
+    const result = await this._innerRedis.memoize<RT>(
+      request,
+      fThunk,
+      schema,
+      dbPrefix,
+      key,
+    );
+    try {
+      const ttl = Math.min(
+        (await this._innerRedis.getTtl(request, dbPrefix, key)) || defaultTtl,
+        defaultTtl,
+      );
       this._logger.info("setting cached value for via memory cache", {
         ...request,
         origin: "LocallyCachedRedisCacheService",
@@ -408,13 +406,9 @@ export class LocallyCachedRedisCacheService<T> implements ICacheService {
           ttl: ttl,
         },
       });
-      this._innerMemoryCache.put<RT>(request, cKey, result, ttl);
-      return result;
+      await this._innerMemoryCache.put<RT>(request, cKey, result, ttl);
     } catch (e) {
-      if (thunkCalled) {
-        throw e;
-      }
-      this._logger.error("memoize error", {
+      this._logger.error("Failed to set memory cache value", {
         ...request,
         origin: "LocallyCachedRedisCacheService",
         context: {
@@ -422,8 +416,8 @@ export class LocallyCachedRedisCacheService<T> implements ICacheService {
           error: e,
         },
       });
-      return fThunk();
     }
+    return result;
   }
 
   public async getTtl(
@@ -443,29 +437,29 @@ export class LocallyCachedRedisCacheService<T> implements ICacheService {
 }
 
 class TestLaggyRedisClientInnerRedis implements TheRedisPartsWeUse {
-  inner = () =>
+  inner = <T>(): Promise<T> =>
     new Promise((_, reject) => {
       setTimeout(() => reject("Error: timeout"), 100000);
     });
 
-  get(key: string): Promise<string> {
-    return this.inner() as any;
+  get(): Promise<string> {
+    return this.inner();
   }
 
-  set(key: string, value: string): Promise<"OK"> {
-    return this.inner() as any;
+  set(): Promise<"OK"> {
+    return this.inner();
   }
 
-  ttl(key: string): Promise<number> {
-    return this.inner() as any;
+  ttl(): Promise<number> {
+    return this.inner();
   }
 
-  incr(key: string): Promise<number> {
-    return this.inner() as any;
+  incr(): Promise<number> {
+    return this.inner();
   }
 
-  expire(key: string, seconds: number): Promise<number> {
-    return this.inner() as any;
+  expire(): Promise<number> {
+    return this.inner();
   }
 }
 
@@ -476,3 +470,5 @@ export class TestLaggyRedisClientProxy extends AbstractRedisClient {
     this._timeout = 5;
   }
 }
+
+export { SharedLookupCacheService } from "./shared.js";

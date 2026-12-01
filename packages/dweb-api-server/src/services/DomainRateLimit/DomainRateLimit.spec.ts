@@ -98,4 +98,50 @@ describe("DomainRateLimitService", () => {
     expect(result.ttl).to.equal(30);
     expect(redisClient.expire.notCalled).to.be.true;
   });
+
+  it("uses a custom key prefix when given", async function () {
+    redisClient.incr.resolves(1);
+    redisClient.ttl.resolves(-1);
+    const request: IRequestContext = { trace_id: "TEST_TRACE_ID" };
+    await service.incrementRateLimit(
+      request,
+      "provider.eth",
+      10,
+      60,
+      "parent_rate_limit/",
+    );
+    expect(redisClient.incr.calledOnceWith("parent_rate_limit/provider.eth")).to
+      .be.true;
+    expect(redisClient.expire.calledOnceWith("parent_rate_limit/provider.eth", 60))
+      .to.be.true;
+  });
+
+  describe("incrementRateLimitOnce", function () {
+    const request: IRequestContext = { trace_id: "TEST_TRACE_ID" };
+
+    it("first sighting: increments and records the member's position for the window", async function () {
+      redisClient.get.resolves(null);
+      redisClient.incr.resolves(3);
+      redisClient.ttl.resolves(42);
+      const r = await service.incrementRateLimitOnce(
+        request, "provider.eth", "a.provider.eth.limo", 10, 60, "parent_rate_limit/",
+      );
+      expect(r).to.deep.equal({ countOverMax: false, count: 3, ttl: 42 });
+      expect(redisClient.incr.calledOnceWith("parent_rate_limit/provider.eth")).to.be.true;
+      expect(
+        redisClient.set.calledOnceWith("parent_rate_limit/provider.eth/a.provider.eth.limo", "3", 42),
+      ).to.be.true;
+    });
+
+    it("repeat sighting: no increment, answers from the recorded position", async function () {
+      redisClient.get.resolves("11");
+      redisClient.ttl.resolves(30);
+      const r = await service.incrementRateLimitOnce(
+        request, "provider.eth", "a.provider.eth.limo", 10, 60, "parent_rate_limit/",
+      );
+      expect(r).to.deep.equal({ countOverMax: true, count: 11, ttl: 30 });
+      expect(redisClient.incr.notCalled).to.be.true;
+      expect(redisClient.set.notCalled).to.be.true;
+    });
+  });
 });

@@ -1,4 +1,4 @@
-import { HostnameSubstitutionConfiguration } from "dweb-api-types/config";
+import type { HostnameSubstitutionConfiguration } from "dweb-api-types/config";
 
 export function parseRawConfig(
   rawConfig: string,
@@ -10,9 +10,9 @@ export function parseRawConfig(
   }
   try {
     return JSON.parse(rawConfig);
-  } catch (e: any) {
+  } catch (e) {
     throw new Error(
-      `Invalid hostname substitution configuration: ${e.message}`,
+      `Invalid hostname substitution configuration: ${e instanceof Error ? e.message : String(e)}`,
     );
   }
 }

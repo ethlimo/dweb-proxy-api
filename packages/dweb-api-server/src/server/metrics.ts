@@ -8,10 +8,10 @@ import {
   Histogram,
   collectDefaultMetrics,
   register,
-} from "prom-client";
+} from "@prometheus-io/client";
 
 // Prometheus metrics. Each process (or each worker in cluster mode) records
-// into the default prom-client registry. The metrics endpoint runs in the
+// into the default @prometheus-io/client registry. The metrics endpoint runs in the
 // primary process and, in cluster mode, collects from all workers.
 
 const requests = new Counter({
@@ -39,7 +39,7 @@ export function startDefaultMetrics() {
   if (!defaultMetricsStarted) {
     defaultMetricsStarted = true;
     collectDefaultMetrics();
-    // prom-client only starts answering the primary's metrics requests
+    // @prometheus-io/client only starts answering the primary's metrics requests
     // once an AggregatorRegistry has been created in the worker as well
     if (cluster.isWorker) {
       new AggregatorRegistry();
@@ -75,20 +75,22 @@ export function startMetricsServer(
   contentType: string,
   onError: (error: Error) => void,
 ) {
-  const server = http.createServer(async (req, res) => {
+  const server = http.createServer((req, res) => {
     if (req.method !== "GET" || req.url !== "/metrics") {
       res.writeHead(404);
       res.end();
       return;
     }
-    try {
-      const body = await collect();
-      res.writeHead(200, { "Content-Type": contentType });
-      res.end(body);
-    } catch {
-      res.writeHead(500);
-      res.end();
-    }
+    collect().then(
+      (body) => {
+        res.writeHead(200, { "Content-Type": contentType });
+        res.end(body);
+      },
+      () => {
+        res.writeHead(500);
+        res.end();
+      },
+    );
   });
   // without a listener an error like EADDRINUSE would take the whole
   // process down, metrics aren't worth that

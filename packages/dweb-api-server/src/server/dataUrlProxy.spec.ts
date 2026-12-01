@@ -33,6 +33,11 @@ const hookPayload = Buffer.from(
 const openServers: NodeHttpServer[] = [];
 
 const serve = async (data: string) => {
+  const res = await serveRaw(data);
+  return { ...res, body: res.body.toString("utf8") };
+};
+
+const serveRaw = async (data: string) => {
   const services = await createApplicationConfigurationBindingsManager();
   const configuration = (await services.configuration.getBinding(
     env,
@@ -61,7 +66,7 @@ const serve = async (data: string) => {
   );
   const port = (server!.address() as AddressInfo).port;
 
-  return new Promise<{ status: number; type?: string; body: string }>(
+  return new Promise<{ status: number; type?: string; body: Buffer }>(
     (resolve, reject) => {
       http
         .get(
@@ -77,7 +82,7 @@ const serve = async (data: string) => {
               resolve({
                 status: res.statusCode!,
                 type: res.headers["content-type"],
-                body: Buffer.concat(chunks).toString("utf8"),
+                body: Buffer.concat(chunks),
               }),
             );
           },
@@ -140,6 +145,102 @@ describe("DataUrlProxy data url parsing", function () {
 
   it("rejects a data url without a comma", async function () {
     const res = await serve("data:text/plain;base64");
+    expect(res.status).to.equal(400);
+  });
+
+  it("serves a literal % that doesn't start an escape", async function () {
+    const res = await serve('data:text/html,<div style="width:100%">x</div>');
+    expect(res.status).to.equal(200);
+    expect(res.body).to.equal('<div style="width:100%">x</div>');
+  });
+
+  it("decodes percent escapes, including multi-byte utf-8", async function () {
+    const res = await serve("data:text/plain,a%2Cb%20%E2%82%AC");
+    expect(res.status).to.equal(200);
+    expect(res.body).to.equal("a,b €");
+  });
+
+  it("decodes percent escapes to raw bytes when they aren't utf-8", async function () {
+    const res = await serveRaw("data:application/octet-stream,%FF%00%41");
+    expect(res.status).to.equal(200);
+    expect([...res.body]).to.deep.equal([0xff, 0x00, 0x41]);
+  });
+
+  // The cases below are where the branch's hand-written parser differed
+  // from browsers (WHATWG data: URL processor).
+
+  it("percent-decodes base64 content before decoding it", async function () {
+    // "hi>??" is aGk+Pz8= in base64, with + and = escaped
+    const res = await serve("data:text/plain;base64,aGk%2BPz8%3D");
+    expect(res.status).to.equal(200);
+    expect(res.body).to.equal("hi>??");
+  });
+
+  it("accepts a space before base64", async function () {
+    const res = await serve(
+      "data:text/html; base64," + Buffer.from("<h1>hi</h1>").toString("base64"),
+    );
+    expect(res.status).to.equal(200);
+    expect(res.type).to.equal("text/html");
+    expect(res.body).to.equal("<h1>hi</h1>");
+  });
+
+  it("trims whitespace around the media type", async function () {
+    const res = await serve(
+      "data: text/html ;base64," + Buffer.from("<p>x</p>").toString("base64"),
+    );
+    expect(res.status).to.equal(200);
+    expect(res.type).to.equal("text/html");
+    expect(res.body).to.equal("<p>x</p>");
+  });
+
+  it("treats base64 case-insensitively", async function () {
+    const res = await serve("data:text/plain;BASE64,aGk=");
+    expect(res.status).to.equal(200);
+    expect(res.type).to.equal("text/plain");
+    expect(res.body).to.equal("hi");
+  });
+
+  it("uses text/plain for an invalid media type", async function () {
+    const res = await serve("data:nonsense,hi");
+    expect(res.status).to.equal(200);
+    expect(res.type).to.equal("text/plain;charset=US-ASCII");
+    expect(res.body).to.equal("hi");
+  });
+
+  it("keeps a charset given without a media type", async function () {
+    const res = await serve("data:;charset=utf-8,hi");
+    expect(res.status).to.equal(200);
+    expect(res.type).to.equal("text/plain;charset=utf-8");
+    expect(res.body).to.equal("hi");
+  });
+
+  it("ignores whitespace inside base64 content", async function () {
+    const res = await serve("data:text/plain;base64,aG\nk =");
+    expect(res.status).to.equal(200);
+    expect(res.body).to.equal("hi");
+  });
+
+  it("keeps tabs, carriage returns and trailing whitespace in the content", async function () {
+    const res = await serve("data:text/plain,a\tb\r\nc \n");
+    expect(res.status).to.equal(200);
+    expect(res.body).to.equal("a\tb\r\nc \n");
+  });
+
+  it("keeps trailing control characters in the content", async function () {
+    const res = await serveRaw("data:application/octet-stream,A\u0001\u0000");
+    expect(res.status).to.equal(200);
+    expect([...res.body]).to.deep.equal([0x41, 0x01, 0x00]);
+  });
+
+  it("serves non-ascii content as utf-8", async function () {
+    const res = await serve("data:text/plain;charset=utf-8,€ ü");
+    expect(res.status).to.equal(200);
+    expect(res.body).to.equal("€ ü");
+  });
+
+  it("rejects base64 content that isn't valid base64", async function () {
+    const res = await serve("data:text/plain;base64,a");
     expect(res.status).to.equal(400);
   });
 });

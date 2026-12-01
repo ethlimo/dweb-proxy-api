@@ -1,6 +1,9 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import dns from "node:dns";
 import http from "node:http";
 import https from "node:https";
+import zlib from "node:zlib";
+import type { Readable, Transform } from "node:stream";
 import { BlockList, isIP, type LookupFunction } from "node:net";
 import {
   FetchRequest,
@@ -13,6 +16,7 @@ import {
   type GetUrlResponse,
 } from "ethers";
 import type { ILoggerService } from "dweb-api-types/logger";
+import { DEFAULT_CCIP_READ_TIMEOUT_MS } from "../configuration/index.js";
 
 // CCIP-read (EIP-3668) gateway urls come from the resolver contract, so
 // anyone who controls a resolver decides where this server sends requests.
@@ -23,6 +27,13 @@ import type { ILoggerService } from "dweb-api-types/logger";
 // bundled into the service worker, which runs in the browser and can't use
 // node:dns / node:https. The server applies it to the providers after
 // creating the name services (see dependencies/services.ts).
+//
+// FRAGILE: this depends on ethers 6.17.0 internals (ccipReadFetch lookup in
+// #call, FallbackProvider forwarding, FetchRequest clone()/redirect(), the
+// redirect codes ethers follows). Any ethers upgrade can silently reopen a
+// bypass. Before upgrading ethers, follow
+// notes/ccip-read-ethers-coupling.md and keep
+// ccip.ethers-assumptions.spec.ts passing.
 
 const blocked = new BlockList();
 for (const [net, prefix] of [
@@ -44,13 +55,22 @@ for (const [net, prefix] of [
   blocked.addSubnet(net, prefix, "ipv4");
 }
 for (const [net, prefix] of [
-  ["::", 128],
-  ["::1", 128],
-  // nat64, blocked as a whole instead of unpacking it
+  // unspecified, loopback and deprecated ipv4-compatible (::a.b.c.d)
+  ["::", 96],
+  // nat64 well-known and local-use prefixes (RFC 6052, RFC 8215), blocked
+  // as a whole instead of unpacking the embedded ipv4 address
   ["64:ff9b::", 96],
+  ["64:ff9b:1::", 48],
   ["100::", 64],
+  // teredo and 6to4 embed an ipv4 address too, which may be a private one;
+  // both are deprecated, so no gateway should be on them
+  ["2001::", 32],
+  ["2002::", 16],
   ["2001:db8::", 32],
   ["fc00::", 7],
+  // deprecated site-local (RFC 3879), still routed internally on some
+  // networks
+  ["fec0::", 10],
   ["fe80::", 10],
   ["ff00::", 8],
 ] as const) {
@@ -151,6 +171,11 @@ export function publicOnlyLookup(
 export type CcipFetchOptions = {
   // total time for one gateway request, including redirects and retries
   timeoutMs: number;
+  // total time for all gateway requests of one contract call: every
+  // OffchainLookup round the call chains shares it, starting with the first
+  // gateway request. Unset: 2 x timeoutMs, so one gateway may time out and
+  // the next still gets its full timeoutMs.
+  callTimeoutMs?: number;
   // largest response body we accept from a gateway
   maxResponseBytes: number;
   lookupAll?: DnsLookupAll;
@@ -161,9 +186,42 @@ export type CcipFetchOptions = {
 
 // a gateway that needs more hops than this is broken anyway
 const MAX_CCIP_REDIRECTS = 5;
+// gateway urls tried per OffchainLookup, each one can take the full timeout
+export const MAX_CCIP_URLS = 5;
+// OffchainLookup rounds per call(): a revert, a gateway fetch and the
+// callback call, which may revert with another OffchainLookup. ethers allows
+// 10 (MAX_CCIP_REDIRECTS in abstract-provider.js); the offchain names checked
+// on mainnet (offchainexample.eth, *.cb.id, *.uni.eth) all need 1.
+export const MAX_CCIP_ROUNDS = 2;
+const ccipRounds = new AsyncLocalStorage<{ rounds: number; deadline?: number }>();
+// the status codes ethers' FetchRequest follows on its own (ethers 6.17);
+// ccip.ethers-assumptions.spec.ts fails if ethers starts following others
+export const FOLLOWED_REDIRECTS = new Set([301, 302, 307, 308]);
 
+// null: nothing to decode; undefined: encoding we don't accept. Stacked
+// encodings ("gzip, br") are not accepted either.
+function decoderFor(encoding: string): Transform | null | undefined {
+  switch (encoding) {
+    case "identity":
+      return null;
+    case "gzip":
+    case "x-gzip":
+      return zlib.createGunzip();
+    case "deflate":
+      return zlib.createInflate();
+    case "br":
+      return zlib.createBrotliDecompress();
+    default:
+      return undefined;
+  }
+}
+
+// timeoutMs is per gateway request (EIP-3668 lets a resolver list several
+// gateways and we try them in order), callTimeoutMs caps all of them
+// together. Production passes CCIP_READ_TIMEOUT_MS and
+// CCIP_READ_CALL_TIMEOUT_MS.
 export const defaultCcipFetchOptions: CcipFetchOptions = {
-  timeoutMs: 10_000,
+  timeoutMs: DEFAULT_CCIP_READ_TIMEOUT_MS,
   maxResponseBytes: 1024 * 1024,
 };
 
@@ -173,10 +231,10 @@ export const defaultCcipFetchOptions: CcipFetchOptions = {
 // timeout, so a gateway sending a byte every few seconds never times out)
 // and caps the response size.
 //
-// Redirects are followed here as well. If we returned a 301/302 to ethers
-// it would follow it itself, but the request it creates for the new
-// location uses the default getUrl, so a gateway could redirect us to an
-// internal https host and skip every check above.
+// Redirects are followed here as well. If we returned a redirect to ethers
+// it would follow it itself (301/302/307/308, any method), but the request
+// it creates for the new location uses the default getUrl, so a gateway
+// could redirect us to an internal host and skip every check above.
 export function createCcipGetUrl(options: CcipFetchOptions): FetchGetUrlFunc {
   const isAllowedAddress = options.isAllowedAddress ?? isPublicAddress;
   const lookupFn = publicOnlyLookup(options.lookupAll, isAllowedAddress);
@@ -216,8 +274,17 @@ export function createCcipGetUrl(options: CcipFetchOptions): FetchGetUrlFunc {
 
       const request = (insecure ? http : https).request(url, {
         method: req.method,
-        headers: { ...req.headers },
+        // Ask for an uncompressed body ourselves: restrictCcipRead sets
+        // allowGzip = false, but FetchRequest.clone() (used by send())
+        // doesn't carry false over, so req.headers still says gzip and
+        // gateways like ccip-v3.ens.xyz then compress, which we refuse.
+        headers: { ...req.headers, "accept-encoding": "identity" },
         lookup: lookupFn,
+        // never take a pooled socket: the global agent keys its pool by
+        // host and port, not by lookup, so a keep-alive connection another
+        // client opened (e.g. to an internal https endpoint) would be reused
+        // without lookupFn ever running
+        agent: false,
       });
       let settled = false;
       const fail = (error: Error) => {
@@ -236,8 +303,14 @@ export function createCcipGetUrl(options: CcipFetchOptions): FetchGetUrlFunc {
       );
       request.on("error", fail);
       request.on("response", (resp) => {
-        const encoding = resp.headers["content-encoding"];
-        if (encoding && encoding !== "identity") {
+        // We ask for identity, but a gateway may compress anyway. Decode the
+        // common encodings and refuse the rest. maxResponseBytes counts the
+        // decoded bytes, so a small compressed body can't expand past it.
+        const encoding = (resp.headers["content-encoding"] ?? "identity")
+          .trim()
+          .toLowerCase();
+        const decoder = decoderFor(encoding);
+        if (decoder === undefined) {
           fail(
             makeError(
               `unsupported content-encoding ${encoding}`,
@@ -246,20 +319,24 @@ export function createCcipGetUrl(options: CcipFetchOptions): FetchGetUrlFunc {
           );
           return;
         }
+        const body: Readable = decoder ? resp.pipe(decoder) : resp;
         const chunks: Buffer[] = [];
         let size = 0;
-        resp.on("data", (chunk: Buffer) => {
+        body.on("data", (chunk: Buffer) => {
+          if (settled) return;
           size += chunk.length;
           if (size > options.maxResponseBytes) {
             fail(
               makeError("CCIP gateway response too large", "BUFFER_OVERRUN"),
             );
+            decoder?.destroy();
             return;
           }
           chunks.push(chunk);
         });
         resp.on("error", fail);
-        resp.on("end", () => {
+        decoder?.on("error", fail);
+        body.on("end", () => {
           if (settled) return;
           settled = true;
           clearTimeout(deadline);
@@ -268,6 +345,11 @@ export function createCcipGetUrl(options: CcipFetchOptions): FetchGetUrlFunc {
             headers[name] = Array.isArray(value)
               ? value.join(", ")
               : (value ?? "");
+          }
+          if (decoder) {
+            // the body handed back is decoded, so these no longer describe it
+            delete headers["content-encoding"];
+            delete headers["content-length"];
           }
           resolve({
             statusCode: resp.statusCode ?? 0,
@@ -290,13 +372,12 @@ export function createCcipGetUrl(options: CcipFetchOptions): FetchGetUrlFunc {
     for (let redirects = 0; ; redirects++) {
       const resp = await fetchOnce(req, href, expires, signal);
       const location = resp.headers["location"];
-      // Same cases ethers follows. Anything else, including a redirect
-      // for a POST, goes back to ethers, which doesn't follow those.
-      if (
-        (resp.statusCode !== 301 && resp.statusCode !== 302) ||
-        req.method !== "GET" ||
-        !location
-      ) {
+      // Follow every redirect ethers would follow (301/302/307/308, any
+      // method, method and body kept as ethers does). Handing one back would
+      // be a bypass: FetchRequest.redirect() doesn't copy getUrlFunc, so
+      // ethers would fetch the new location with its default getUrl and none
+      // of these checks. Without a location ethers doesn't follow either.
+      if (!FOLLOWED_REDIRECTS.has(resp.statusCode) || !location) {
         return resp;
       }
       if (redirects >= MAX_CCIP_REDIRECTS) {
@@ -319,15 +400,47 @@ export function restrictCcipRead(
   options: CcipFetchOptions = defaultCcipFetchOptions,
 ) {
   const getUrl = createCcipGetUrl(options);
+  // ccipReadFetch doesn't know which call() it belongs to, so call() opens a
+  // budget its rounds count against; a sub-provider's call() gets its own.
+  // ethers reaches ccipReadFetch only from #call, which only call() starts
+  // (abstract-provider.js). Without a budget only ethers' own limit applies,
+  // ccip.ethers-assumptions.spec.ts checks the limit through EnsService.
+  const call = provider.call.bind(provider);
+  provider.call = (tx) => ccipRounds.run({ rounds: 0 }, () => call(tx));
   provider.ccipReadFetch = async (tx, calldata, urls) => {
     if (provider.disableCcipRead || urls.length === 0 || tx.to == null) {
       return null;
     }
+    const budget = ccipRounds.getStore();
+    assert(
+      budget === undefined || ++budget.rounds <= MAX_CCIP_ROUNDS,
+      `CCIP read exceeded ${MAX_CCIP_ROUNDS} rounds`,
+      "OFFCHAIN_FAULT",
+      { reason: "TOO_MANY_REDIRECTS", transaction: tx },
+    );
     const sender = tx.to.toLowerCase();
     const data = calldata.toLowerCase();
     const errorMessages: string[] = [];
+    // One deadline for every gateway request of the contract call, set by
+    // its first round and shared by the rounds it chains (the budget lives
+    // as long as the call() that opened it). Each request gets what is left
+    // of it as its timeout, which getUrl enforces from before the DNS lookup
+    // until the body is read. With 429 retries off nothing in
+    // FetchRequest.#send waits between getUrl calls (fetch.js), so this
+    // bounds all gateway time of the call. Without a budget (ccipReadFetch
+    // called directly) the deadline covers just this invocation.
+    const callTimeoutMs = options.callTimeoutMs ?? 2 * options.timeoutMs;
+    const deadline = budget
+      ? (budget.deadline ??= Date.now() + callTimeoutMs)
+      : Date.now() + callTimeoutMs;
 
-    for (const url of urls) {
+    for (const url of urls.slice(0, MAX_CCIP_URLS)) {
+      // ENSIP-21: tells clients they may run the batch gateway locally. The
+      // universal resolver lists a real https gateway next to it, which is
+      // what we use, so skip the marker without logging every lookup.
+      if (url === "x-batch-gateway:true") {
+        continue;
+      }
       if (!isAllowedCcipUrl(url, options)) {
         logger.info("ignoring CCIP-read url that is not public https", {
           trace_id: "UNDEFINED_TRACE_ID",
@@ -337,11 +450,21 @@ export function restrictCcipRead(
         continue;
       }
 
+      const remaining = deadline - Date.now();
+      if (remaining < 1) {
+        errorMessages.push(`CCIP read exceeded ${callTimeoutMs}ms`);
+        break;
+      }
+
       const href = url.replace("{sender}", sender).replace("{data}", data);
       const request = new FetchRequest(href);
       request.getUrlFunc = getUrl;
-      request.timeout = options.timeoutMs;
+      request.timeout = Math.min(options.timeoutMs, remaining);
       request.allowGzip = false;
+      // ethers retries a 429 after waiting as long as the gateway's
+      // Retry-After asks, checking its deadline only before the wait
+      // (fetch.js #send). Handle it like any other 4xx instead.
+      request.retryFunc = async () => false;
       if (url.indexOf("{data}") === -1) {
         request.body = { data, sender };
       }

@@ -1,7 +1,12 @@
 import type { Response } from "superagent";
 import superagent from "superagent";
 import type { ILoggerService } from "dweb-api-types/logger";
-import { hostnameIsENSTLD } from "../../utils/index.js";
+import {
+  describeError,
+  hostnameIsENSTLD,
+  MAX_DOMAIN_NAME_LENGTH,
+} from "../../utils/index.js";
+import { DEFAULT_BLACKLIST_MAX_LABELS } from "../../configuration/index.js";
 import type { ICacheService } from "dweb-api-types/cache";
 import * as z from "zod";
 import type { IRequestContext } from "dweb-api-types/request-context";
@@ -12,11 +17,10 @@ import { ensNormalize } from "ethers";
 // untouched, so there is nothing to normalize.
 const ALREADY_NORMALIZED = /^[a-z0-9.-]*$/;
 
-// The resolver hashes the ENS-normalized form of a name, so two names that
-// are spelled differently can still point at the same record (capital
-// letters, a unicode hyphen instead of "-", and so on). The blacklist has
-// to be checked against the normalized spelling as well, otherwise a
-// blocked name stays reachable under any of its other spellings.
+// The resolver hashes the ENS-normalized form of a name, so two spellings can
+// point at the same record. Check both spellings so normalization cannot bypass
+// a blacklist entry. Invalid ENS names are checked as they arrived; the
+// resolver will reject them later.
 const namesToCheck = (domain: string): string[] => {
   if (ALREADY_NORMALIZED.test(domain)) {
     return [domain];
@@ -25,7 +29,6 @@ const namesToCheck = (domain: string): string[] => {
     const normalized = ensNormalize(domain);
     return normalized === domain ? [domain] : [domain, normalized];
   } catch {
-    // not a valid ENS name, the resolver won't accept it either
     return [domain];
   }
 };
@@ -48,10 +51,16 @@ const createDefaultDomainQueryValue = (domain: string): DomainQueryValue => ({
 export type DomainQueryValue = z.infer<typeof DomainQueryValueCodec>;
 
 // Thrown from inside the cached lookup when the domains api gave no usable
-// answer (an error status other than 404, or a body we can't parse).
-// domainQuery still serves `fallback` for that request, but because the
-// lookup threw, memoize doesn't store it: otherwise a blacklisted domain
-// would be served for a whole cache ttl after a single failed request.
+// answer. The api only ever answers 200 (an entry) or 404 (no entry), so
+// anything else counts: another status, a 200 body we can't parse, a timeout
+// or a network error. domainQuery serves `fallback` (not listed) for that
+// request, so a malfunctioning domains api doesn't block resolution for
+// everyone (fail open). Because the lookup threw, memoize doesn't store the
+// fallback: otherwise a blacklisted domain would be served for a whole cache
+// ttl after a single failed request.
+// ponytail: every request asks the api again while it is failing, and a
+// hanging api costs each request one timeout per label checked. A circuit
+// breaker would fix both, see notes/operator-manual-domains-api.md.
 export class DomainsApiUnavailableError extends Error {
   readonly domain: string;
   readonly fallback: DomainQueryValue;
@@ -84,9 +93,7 @@ export interface IDomainQuerySuperagentService {
   query: (domain: string) => Promise<Response | null>;
 }
 
-export class DomainQuerySuperagentService
-  implements IDomainQuerySuperagentService
-{
+export class DomainQuerySuperagentService implements IDomainQuerySuperagentService {
   _configurationService: IDomainQueryConfig;
   constructor(configurationService: IDomainQueryConfig) {
     this._configurationService = configurationService;
@@ -100,8 +107,12 @@ export class DomainQuerySuperagentService
     return await superagent
       .get(`${configuration.getDomainsApiEndpoint()}/query`)
       .query({ domain })
-      .timeout(configuration.getTimeoutMs())
-      .ok((res) => res.status < 500);
+      .timeout(configuration.getTimeoutMs?.() ?? 5000)
+      // the api answers 200 or 404, a redirect is not an answer
+      .redirects(0)
+      // every status is returned, domainQueryInternal decides what it means;
+      // only timeouts and network errors reject
+      .ok(() => true);
   }
 }
 
@@ -167,7 +178,18 @@ export class DomainQueryService implements IDomainQueryService {
     }
 
     const endpoint = configuration.getDomainsApiEndpoint();
-    const ret = await this._superAgentSvc.query(domain);
+    let ret: Response | null;
+    try {
+      ret = await this._superAgentSvc.query(domain);
+    } catch (e) {
+      const { errorMessage } = describeError(e);
+      this._logger.error("domains api request failed", {
+        ...request,
+        origin: "DomainQueryService",
+        context: { domain, endpoint, errorMessage },
+      });
+      throw new DomainsApiUnavailableError(domain, errorMessage);
+    }
     if (!ret) {
       this._logger.debug("query returned null", {
         ...request,
@@ -179,34 +201,26 @@ export class DomainQueryService implements IDomainQueryService {
       });
       return createDefaultDomainQueryValue(domain);
     }
-    if (ret.error) {
-      if (ret.error.status === 404) {
-        this._logger.debug("serving default value", {
-          ...request,
-          origin: "DomainQueryService",
-          context: {
-            domain,
-          },
-        });
-      } else {
-        this._logger.error("endpoint returned error", {
-          ...request,
-          origin: "DomainQueryService",
-          context: {
-            domain,
-            status: ret.error.status,
-            message: ret.error.message,
-            path: ret.error.path,
-            endpoint: endpoint,
-          },
-        });
-        //FIXME: might be necessary to assume blacklist if we get a 500?
-        throw new DomainsApiUnavailableError(
+    if (ret.status === 404) {
+      this._logger.debug("serving default value", {
+        ...request,
+        origin: "DomainQueryService",
+        context: {
           domain,
-          `status ${ret.error.status}`,
-        );
-      }
+        },
+      });
       return createDefaultDomainQueryValue(domain);
+    } else if (ret.status !== 200) {
+      this._logger.error("endpoint returned error", {
+        ...request,
+        origin: "DomainQueryService",
+        context: {
+          domain,
+          status: ret.status,
+          endpoint: endpoint,
+        },
+      });
+      throw new DomainsApiUnavailableError(domain, `status ${ret.status}`);
     } else {
       try {
         const json = JSON.parse(ret.text);
@@ -232,14 +246,82 @@ export class DomainQueryService implements IDomainQueryService {
       return false;
     }
 
-    for (const name of namesToCheck(domain)) {
-      const explode = name.split(".");
+    const configuration = this._configurationService?.getDomainQueryConfig();
+    // Recursion walks up the domain hierarchy (a.b.eth -> b.eth -> eth) so that a
+    // blacklist entry on a parent domain also blacklists its subdomains. It is
+    // enabled by default and can be turned off via DOMAINSAPI_BLACKLIST_RECURSION,
+    // in which case only the exact requested and normalized names are checked.
+    const recurse = configuration
+      ? configuration.getBlacklistRecursion()
+      : true;
 
-      for (let i = 0; i < explode.length; i++) {
-        const subdomain = explode.slice(i).join(".");
+    // DoH TXT queries ask for `_dnslink.<name>`; the blacklist is about
+    // <name>. Strip the prefix before normalization and checking.
+    const all = domain.split(".");
+    const requestedLabels = all[0] === "_dnslink" ? all.slice(1) : all;
+    const requestedName = requestedLabels.join(".");
+    if (!requestedName) {
+      return false;
+    }
+
+    // Refuse the raw input before normalization, then apply the same bounds to
+    // the ENS-normalized spelling. ENSIP-15 can expand compatibility
+    // characters, so a normalized name can exceed the raw name's length.
+    const maxLabels =
+      this._configurationService?.getBlacklistMaxLabels() ??
+      DEFAULT_BLACKLIST_MAX_LABELS;
+    if (
+      domain.length > MAX_DOMAIN_NAME_LENGTH ||
+      requestedLabels.length > maxLabels
+    ) {
+      this._logger.info("name too long for blacklist check, refusing it", {
+        ...request,
+        origin: "checkBlacklist",
+        context: {
+          domain: domain.slice(0, 64),
+          checkedName: requestedName.slice(0, 64),
+          length: domain.length,
+          labels: requestedLabels.length,
+          maxLabels,
+        },
+      });
+      return true;
+    }
+
+    const candidates = namesToCheck(requestedName);
+    const refused = candidates.find(
+      (name) =>
+        name.length > MAX_DOMAIN_NAME_LENGTH ||
+        name.split(".").length > maxLabels,
+    );
+    if (refused) {
+      this._logger.info(
+        "normalized name too long for blacklist check, refusing it",
+        {
+          ...request,
+          origin: "checkBlacklist",
+          context: {
+            domain: domain.slice(0, 64),
+            checkedName: refused.slice(0, 64),
+            length: refused.length,
+            labels: refused.split(".").length,
+            maxLabels,
+          },
+        },
+      );
+      return true;
+    }
+
+    for (const name of candidates) {
+      const labels = name.split(".");
+      for (let i = 0; i < labels.length; i++) {
+        const subdomain = labels.slice(i).join(".");
         const query = await this.domainQuery(request, subdomain);
-        if (query && query["blacklisted"]) {
+        if (query?.blacklisted) {
           return true;
+        }
+        if (!recurse) {
+          break;
         }
       }
     }
@@ -288,9 +370,7 @@ export class DomainQueryService implements IDomainQueryService {
   };
 }
 
-export class TestDomainQuerySuperagentService
-  implements IDomainQuerySuperagentService
-{
+export class TestDomainQuerySuperagentService implements IDomainQuerySuperagentService {
   blacklistMap: Map<string, boolean>;
   canonicalNameMap: Map<string, string>;
   public error = false;
@@ -308,15 +388,17 @@ export class TestDomainQuerySuperagentService
   query = async (domain: string) => {
     if (this.error) {
       return {
+        status: 500,
         error: {
           status: 500,
           message: "test error",
           path: "/query",
         },
-        text: null,
+        text: "",
       } as unknown as Response;
     }
     return {
+      status: 200,
       error: null,
       text: JSON.stringify({
         blacklisted: this.blacklistMap.get(domain) ?? undefined,

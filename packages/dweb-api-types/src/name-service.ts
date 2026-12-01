@@ -1,6 +1,6 @@
-import { RecordEntryDecodedEIP8121Hook } from "./ens-resolver.js";
-import { IRequestContext } from "./request-context.js";
-import { DecodedEIP8121Hook } from "@ethlimo/ens-hooks";
+import type { RecordEntryDecodedEIP8121Hook } from "./ens-resolver.js";
+import type { IRequestContext } from "./request-context.js";
+import type { DecodedEIP8121Hook } from "@ethlimo/ens-hooks";
 export type DecodedDataUri = {
   _tag: "DecodedDataUri";
   data: string;
@@ -17,11 +17,20 @@ export interface DecodedCodecString {
   _tag: "DecodedCodecString";
   codec: string;
 }
+// The name has no resolver (e.g. it isn't registered). null still means
+// "no contenthash", which name services that can't tell the two apart return
+// for both.
+export interface NoResolver {
+  _tag: "NoResolver";
+}
+
 export interface INameService {
   getContentHash(
     request: IRequestContext,
     name: string,
-  ): Promise<DecodedCodecString | DecodedDataUri | DecodedDataUrl | null>;
+  ): Promise<
+    DecodedCodecString | DecodedDataUri | DecodedDataUrl | NoResolver | null
+  >;
 
   getChainId(): number;
 }

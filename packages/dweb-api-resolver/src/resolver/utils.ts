@@ -1,11 +1,10 @@
 import { recordNamespaceToUrlHandlerMap } from "./const.js";
-import { ILoggerService } from "dweb-api-types/logger";
+import type { ILoggerService } from "dweb-api-types/logger";
 import { arweaveUrlToSandboxSubdomain } from "./arweave.js";
-import { adnlAddressToHostname } from "./adnl.js";
-import { IRequestContext } from "dweb-api-types/request-context";
-import { IRecord } from "dweb-api-types/ens-resolver";
-import { ProxyRecord } from "dweb-api-types/dweb-api-resolver";
-import {
+import type { IRequestContext } from "dweb-api-types/request-context";
+import type { IRecord } from "dweb-api-types/ens-resolver";
+import type { ProxyRecord } from "dweb-api-types/dweb-api-resolver";
+import type {
   IConfigurationArweave,
   IConfigurationEnsSocials,
   IConfigurationIpfs,
@@ -37,6 +36,18 @@ export const trimExtraneousLeadingSlashes = (path: string) => {
  * @param urlString - The original URL string
  * @returns The port number as a string, or null if no explicit port is found
  */
+// The ADNL gateway's DNS wildcard only covers "*.<tld>.<gateway>", so the
+// labels below the last one must be flattened into a single level:
+// periods become "-d" and hyphens become "-h" (the escape for the join
+// character). e.g. forum.tonnet.eth -> forum-dtonnet.eth,
+// my-forum.tonnet.eth -> my-hforum-dtonnet.eth
+export const flattenEnsNameForTonGateway = (ensName: string): string => {
+  const labels = ensName.split(".");
+  const tld = labels.pop() as string;
+  const subname = labels.map((l) => l.replaceAll("-", "-h")).join("-d");
+  return subname ? `${subname}.${tld}` : tld;
+};
+
 export const extractExplicitPort = (urlString: string): string | null => {
   const authorityStart = urlString.indexOf("//");
   if (authorityStart === -1) {
@@ -82,8 +93,10 @@ export const constructUrlWithPort = (
   const hostForPort = url.hostname;
 
   // Preserve userinfo (username/password) to match URL.toString() behavior
+  // A password without a username (https://:token@host) is valid and
+  // URL.toString() keeps it as ":token@", so check for either.
   let userinfo = "";
-  if (url.username) {
+  if (url.username || url.password) {
     userinfo = url.username;
     if (url.password) {
       userinfo += `:${url.password}`;
@@ -118,8 +131,8 @@ export const recordToProxyRecord = async (
   const arweaveConfig = config.getConfigArweaveBackend();
   const swarmConfig = config.getConfigSwarmBackend();
   const tonConfig = config.getConfigTonBackend();
-  var path = "/";
-  var overrideCodecHeader: string | undefined = undefined;
+  let path = "/";
+  let overrideCodecHeader: string | undefined = undefined;
   if (record._tag === "ens-socials-redirect") {
     if (!socialsEndpointConfig.getEnsSocialsEndpoint) {
       return {
@@ -141,7 +154,6 @@ export const recordToProxyRecord = async (
     if (record.codec === "ipfs-ns" || record.codec === "ipns-ns") {
       const url = new URL(ipfsConfig.getBackend());
       const gatewayHost = url.host;
-      var path = "/";
       const urlSafeIpfsOrIpns = recordNamespaceToUrlHandlerMap[record.codec];
       if (ipfsConfig.getSubdomainSupport()) {
         let DoHContentIdentifier = record.DoHContentIdentifier;
@@ -240,25 +252,49 @@ export const recordToProxyRecord = async (
           record: record,
         };
       }
-      const hostname = adnlAddressToHostname(record.DoHContentIdentifier);
-      if (hostname === null) {
-        logger.error("ADNL address can not be encoded as a DNS fragment", {
+      // TON Site ADNL addresses point at a resource server, not a specific
+      // domain, so multiple sites can share one ADNL address. Proxy via the
+      // ENS name on the gateway instead of the decoded ADNL hash. The
+      // gateway wildcard only covers "*.<tld>.<gateway>" (e.g.
+      // tonnet.eth.resistance.dog), so labels below the last one are
+      // flattened into a single level: periods become "-d" and hyphens
+      // become "-h" (e.g. forum.tonnet.eth -> forum-dtonnet.eth).
+      const backendString = tonConfig.getBackend();
+      const url = new URL(backendString);
+      url.hostname = `${flattenEnsNameForTonGateway(
+        record.ensName,
+      )}.${url.hostname}`;
+      // Like the other backends, only include a port when TON_TARGET carries
+      // one explicitly; downstream proxies append their own default port
+      const explicitPort = extractExplicitPort(backendString);
+      return {
+        ...record,
+        XContentLocation: constructUrlWithPort(url, explicitPort),
+        XContentPath: "/",
+      };
+    } else if (record.codec === "ton-storage") {
+      if (!tonConfig.getEnabled()) {
+        logger.debug("TON Storage resolution is disabled", {
           ...request,
           origin: "recordToProxyRecord",
           context: {
             record,
           },
         });
-        throw new Error("ADNL address can not be encoded as a DNS fragment");
+        return {
+          _tag: "ProxyRecordUnableToRedirect",
+          record: record,
+        };
       }
-      const backendString = tonConfig.getBackend();
-      const url = new URL(backendString);
-      url.hostname = `${hostname}.${url.hostname}`;
-      const explicitPort = extractExplicitPort(backendString);
+      // Unlike ADNL sites (onion-style, addressed by ENS name), a TON Storage
+      // BagID is content-addressed: the bag gateway serves it by BagID at
+      // /<BagID>/, like the Swarm backend.
       return {
         ...record,
-        XContentLocation: constructUrlWithPort(url, explicitPort),
-        XContentPath: "/",
+        XContentLocation: config
+          .getConfigTonStorageBackend()
+          .getBackend(),
+        XContentPath: ensureTrailingSlash("/" + record.DoHContentIdentifier),
       };
     }
     //record.codec should be never due to exhaustivity check

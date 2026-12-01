@@ -3,6 +3,7 @@ import { EnvironmentConfiguration } from "./dependencies/BindingsManager.js";
 import { createApplicationConfigurationBindingsManager } from "./dependencies/services.js";
 import { Server } from "./server/index.js";
 import { runClustered } from "./server/cluster.js";
+import { installProcessErrorGuards } from "./server/processGuards.js";
 
 (async () => {
   const services = await createApplicationConfigurationBindingsManager();
@@ -16,6 +17,7 @@ import { runClustered } from "./server/cluster.js";
   const domainRateLimit = services.domainRateLimit.getBinding(env);
   const hostnameSubstitution = services.hostnameSubstitution.getBinding(env);
   const dataUriResolver = services.dataUrlResolverService.getBinding(env);
+  const certificateStore = services.certificateStore.getBinding(env);
 
   const [
     resolvedConfiguration,
@@ -27,6 +29,7 @@ import { runClustered } from "./server/cluster.js";
     resolvedDomainRateLimit,
     resolvedHostnameSubstitution,
     resolvedDataUriResolver,
+    resolvedCertificateStore,
   ] = await Promise.all([
     configuration,
     logger,
@@ -37,7 +40,13 @@ import { runClustered } from "./server/cluster.js";
     domainRateLimit,
     hostnameSubstitution,
     dataUriResolver,
+    certificateStore,
   ]);
+
+  // From here on, an unhandled rejection or uncaught exception is logged and
+  // then terminates the worker so the supervisor can replace it.
+  // Before this point a failure (bad configuration) refuses to start.
+  installProcessErrorGuards(resolvedLogger);
 
   const isDataUrlEnabled =
     resolvedConfiguration.getDataUrlServerConfig().getDataUrlEnabled();
@@ -88,6 +97,7 @@ import { runClustered } from "./server/cluster.js";
           resolvedDomainRateLimit,
           resolvedHostnameSubstitution,
           resolvedDataUriResolver,
+          resolvedCertificateStore,
         );
         server.start(registerServer);
       }
@@ -99,8 +109,11 @@ import { runClustered } from "./server/cluster.js";
       noHeartbeatMs: clusterConfig.getNoHeartbeatMs(),
       catastrophicRestarts: clusterConfig.getCatastrophicRestarts(),
       catastrophicWindowMs: clusterConfig.getCatastrophicWindowMs(),
-      metricsPort: clusterConfig.getMetricsPort(),
+      metricsPort: clusterConfig.getMetricsPort?.() ?? 0,
       logger: resolvedLogger,
     });
   }
-})();
+})().catch((error) => {
+  console.error("dweb-api failed to start:", error);
+  process.exit(1);
+});

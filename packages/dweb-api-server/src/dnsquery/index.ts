@@ -11,6 +11,7 @@ import type {
 import type { Request, Response } from "express";
 import type { IDomainQueryService } from "../services/DomainsQueryService/index.js";
 import {
+  describeError,
   getTraceIdFromRequest,
   hostnameIsENSTLD,
   isDomainNameTooLong,
@@ -203,7 +204,7 @@ export class DnsQuery implements IDnsQuery {
         ...request,
         origin: "dnsquery",
         context: {
-          error: e,
+          ...describeError(e),
         },
       });
       return {
@@ -239,7 +240,7 @@ export class DnsQuery implements IDnsQuery {
         ...request,
         origin: "dnsquery",
         context: {
-          error: e,
+          ...describeError(e),
         },
       });
       errorBuilder(res, 500);
@@ -253,31 +254,42 @@ export class DnsQuery implements IDnsQuery {
       return;
     }
 
-    if (dnsRequest.questions) {
-      for (const question of dnsRequest.questions) {
-        if (
-          await this._domainQueryService.checkBlacklist(
-            request,
-            punycodeDomainPartsToUnicode(question.name),
-          )
-        ) {
-          blockedForLegalReasons(res);
-          return;
+    try {
+      if (dnsRequest.questions) {
+        for (const question of dnsRequest.questions) {
+          if (
+            await this._domainQueryService.checkBlacklist(
+              request,
+              punycodeDomainPartsToUnicode(question.name),
+            )
+          ) {
+            blockedForLegalReasons(res);
+            return;
+          }
         }
       }
-    }
 
-    const responsePacket = await this.handleDnsQuery(request, dnsRequest);
-    if (responsePacket.error) {
-      errorBuilder(res, responsePacket.code, responsePacket.message);
-      return;
-    } else if (responsePacket.payload) {
-      const data = new Uint8Array(responsePacket.data);
-      res.writeHead(200, {
-        "Content-Type": "application/dns-message",
+      const responsePacket = await this.handleDnsQuery(request, dnsRequest);
+      if (responsePacket.error) {
+        errorBuilder(res, responsePacket.code, responsePacket.message);
+        return;
+      } else if (responsePacket.payload) {
+        const data = new Uint8Array(responsePacket.data);
+        res.writeHead(200, {
+          "Content-Type": "application/dns-message",
+        });
+        res.write(data);
+        res.end();
+      }
+    } catch (e: unknown) {
+      this._logger.error("dnsqueryPost: error handling dns query", {
+        ...request,
+        origin: "dnsquery",
+        context: {
+          ...describeError(e),
+        },
       });
-      res.write(data);
-      res.end();
+      errorBuilder(res, 500);
     }
   };
   dnsqueryGet = async (req: Request, res: Response) => {
@@ -347,7 +359,7 @@ export class DnsQuery implements IDnsQuery {
         ...request,
         origin: "dnsquery",
         context: {
-          error: e,
+          ...describeError(e),
         },
       });
       res.writeHead(200);
@@ -461,7 +473,7 @@ const recordToDnslink = (
     return null;
   } else if (result._tag === "Record") {
     if (
-      result.codec === "adnl" &&
+      (result.codec === "adnl" || result.codec === "ton-storage") &&
       !config.getConfigTonBackend().getEnabled()
     ) {
       return null;
@@ -471,6 +483,8 @@ const recordToDnslink = (
         ? "ar://"
         : result.codec === "adnl"
           ? "adnl://"
+          : result.codec === "ton-storage"
+            ? "ton-storage://"
           : `/${recordNamespaceToUrlHandlerMap[result.codec]}/`;
     return `dnslink=${dnsLinkPrefix}${trimTrailingSlashFromPath(
       result.DoHContentIdentifier,

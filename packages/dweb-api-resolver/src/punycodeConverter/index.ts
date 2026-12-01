@@ -7,6 +7,15 @@ import punycode from "punycode/punycode.js";
 export function punycodeDomainPartsToUnicode(domainString: string) {
   return domainString
     .split(".")
-    .map((x) => (x.match(/^xn--/) ? punycode.toUnicode(x) : x))
+    .map((x) => {
+      if (!x.match(/^xn--/)) {
+        return x;
+      }
+      try {
+        return punycode.toUnicode(x);
+      } catch {
+        return x;
+      }
+    })
     .join(".");
 }

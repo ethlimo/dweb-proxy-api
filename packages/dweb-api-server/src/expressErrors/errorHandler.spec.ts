@@ -42,4 +42,53 @@ describe("errorHandler", function () {
       server.close();
     }
   });
+
+  it("keeps the status of client errors without sending their details", async function () {
+    const app = express();
+    app.set("env", "development");
+    app.get("/bad", () => {
+      const e = new Error("secret parser detail") as Error & { status: number };
+      e.status = 413;
+      throw e;
+    });
+    app.use(errorHandler(logger, "test"));
+
+    const server = app.listen(0, "127.0.0.1");
+    await new Promise((resolve) => server.on("listening", resolve));
+    try {
+      const { port } = server.address() as AddressInfo;
+      const { status, body } = await get(port, "/bad");
+      expect(status).to.equal(413);
+      expect(body).to.not.contain("secret parser detail");
+    } finally {
+      server.close();
+    }
+  });
+
+  it("logs the message and stack of the error", async function () {
+    const logged: any[] = [];
+    const capturing = {
+      ...logger,
+      error: (_msg: string, ctx: any) => logged.push(ctx),
+    };
+    const app = express();
+    app.get("/throws", () => {
+      throw new Error("log me");
+    });
+    app.use(errorHandler(capturing, "test"));
+
+    const server = app.listen(0, "127.0.0.1");
+    await new Promise((resolve) => server.on("listening", resolve));
+    try {
+      const { port } = server.address() as AddressInfo;
+      await get(port, "/throws");
+      expect(logged).to.have.length(1);
+      expect(logged[0].origin).to.equal("test");
+      expect(logged[0].context.errorMessage).to.equal("log me");
+      expect(logged[0].context.errorStack).to.contain("log me");
+      expect(logged[0].context.path).to.equal("/throws");
+    } finally {
+      server.close();
+    }
+  });
 });

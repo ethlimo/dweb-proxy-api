@@ -1,13 +1,13 @@
 import { Contract, JsonRpcProvider, ZeroAddress, namehash } from "ethers";
-import { ILoggerService } from "dweb-api-types/logger";
-import { IRequestContext } from "dweb-api-types/request-context";
-import {
+import type { ILoggerService } from "dweb-api-types/logger";
+import type { IRequestContext } from "dweb-api-types/request-context";
+import type {
   DecodedCodecString,
   DecodedDataUri,
   DecodedDataUrl,
   INameService,
 } from "dweb-api-types/name-service";
-import { IConfigurationBase } from "dweb-api-types/config";
+import type { IConfigurationBase } from "dweb-api-types/config";
 import { getContentHashFallback } from "./utils.js";
 
 const BASE_CHAIN_ID = 8453;

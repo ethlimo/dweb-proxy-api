@@ -1,3 +1,4 @@
+// eslint-disable-next-line import/no-unresolved -- webpack resolves lib.js via alias
 import { createBrowserConfig, createServiceWorker, resolveUrl } from "lib.js";
 
 (async () => {
@@ -80,4 +81,6 @@ import { createBrowserConfig, createServiceWorker, resolveUrl } from "lib.js";
       console.error("Service Worker registration failed:", error);
     }
   }
-})();
+})().catch((error) => {
+  console.error("Service worker loader failed:", error);
+});

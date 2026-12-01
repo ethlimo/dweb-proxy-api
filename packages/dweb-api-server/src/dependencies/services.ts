@@ -42,16 +42,24 @@ import {
   RedisClient,
   TestRedisClient,
   LocallyCachedRedisCacheService,
+  SharedLookupCacheService,
 } from "dweb-api-cache";
 import { TestLoggerService, LoggerService } from "dweb-api-logger";
 import { NameServiceFactory } from "dweb-api-resolver/nameservice";
 import { Web3NameSdkService } from "dweb-api-resolver/nameservice/Web3NameSdkService";
-import { EnsService } from "dweb-api-resolver/nameservice/EnsService";
-import { BasenamesService } from "dweb-api-resolver/nameservice/BasenamesService";
+import { onlyFetchFrom } from "../services/fetchGuard.js";
 import {
+  defaultCcipFetchOptions,
   restrictCcipRead,
   restrictFallbackProviderCcipRead,
 } from "../services/ccip.js";
+import { EnsService } from "dweb-api-resolver/nameservice/EnsService";
+import { BasenamesService } from "dweb-api-resolver/nameservice/BasenamesService";
+import type { ICertificateStore } from "dweb-api-types/certificate-store";
+import {
+  createCertificateStore,
+  DisabledCertificateStore,
+} from "../services/CertificateStore/index.js";
 
 export const createApplicationConfigurationBindingsManager = async () => {
   const configuration = new EnvironmentBinding<ServerConfiguration>({
@@ -103,18 +111,26 @@ export const createApplicationConfigurationBindingsManager = async () => {
 
   const cacheService = new EnvironmentBinding<ICacheService>({
     [EnvironmentConfiguration.Production]: async (env) =>
-      new LocallyCachedRedisCacheService(
-        await logger.getBinding(env),
-        await redisClient.getBinding(env),
-        await namedMemoryCacheFactory.getBinding(env),
+      new SharedLookupCacheService(
         await configuration.getBinding(env),
+        await logger.getBinding(env),
+        new LocallyCachedRedisCacheService(
+          await logger.getBinding(env),
+          await redisClient.getBinding(env),
+          await namedMemoryCacheFactory.getBinding(env),
+          await configuration.getBinding(env),
+        ),
       ),
     [EnvironmentConfiguration.Development]: async (env) =>
-      new LocallyCachedRedisCacheService(
-        await logger.getBinding(env),
-        await redisClient.getBinding(env),
-        await namedMemoryCacheFactory.getBinding(env),
+      new SharedLookupCacheService(
         await configuration.getBinding(env),
+        await logger.getBinding(env),
+        new LocallyCachedRedisCacheService(
+          await logger.getBinding(env),
+          await redisClient.getBinding(env),
+          await namedMemoryCacheFactory.getBinding(env),
+          await configuration.getBinding(env),
+        ),
       ),
   });
 
@@ -175,10 +191,22 @@ export const createApplicationConfigurationBindingsManager = async () => {
       new Web3NameSdkService(
         await configuration.getBinding(env),
         await logger.getBinding(env),
+        // only our RPC endpoints, which also stops viem from following
+        // CCIP-read urls that come from the resolver contract
+        onlyFetchFrom,
       ),
     [EnvironmentConfiguration.Development]: async () =>
       new TestResolverService(),
   });
+
+  const ccipFetchOptions = async (env: EnvironmentConfiguration) => {
+    const ccip = (await configuration.getBinding(env)).getConfigCcipRead();
+    return {
+      ...defaultCcipFetchOptions,
+      timeoutMs: ccip.getTimeoutMs(),
+      callTimeoutMs: ccip.getCallTimeoutMs(),
+    };
+  };
 
   const createNameService = async (
     env: EnvironmentConfiguration,
@@ -188,7 +216,13 @@ export const createApplicationConfigurationBindingsManager = async () => {
       await cacheService.getBinding(env),
       await logger.getBinding(env),
     );
-    restrictFallbackProviderCcipRead(v.provider, await logger.getBinding(env));
+    // .eth resolution follows CCIP-read (ethers' EnsResolver enables it);
+    // only public https gateways, with a deadline and a size limit
+    restrictFallbackProviderCcipRead(
+      v.provider,
+      await logger.getBinding(env),
+      await ccipFetchOptions(env),
+    );
     await v.init();
     return v;
   };
@@ -205,11 +239,28 @@ export const createApplicationConfigurationBindingsManager = async () => {
         await configuration.getBinding(env),
         await logger.getBinding(env),
       );
-      restrictCcipRead(basenames.provider, await logger.getBinding(env));
+      // plain Contract calls don't follow CCIP-read today; restrict anyway
+      // so a future enableCcipRead can't bypass the checks
+      restrictCcipRead(
+        basenames.provider,
+        await logger.getBinding(env),
+        await ccipFetchOptions(env),
+      );
       return basenames;
     },
     [EnvironmentConfiguration.Development]: async () =>
       new TestResolverService(),
+  });
+
+  const certificateStore = new EnvironmentBinding<ICertificateStore>({
+    [EnvironmentConfiguration.Production]: async (env) =>
+      createCertificateStore(
+        await configuration.getBinding(env),
+        await logger.getBinding(env),
+        await redisClient.getBinding(env),
+      ),
+    [EnvironmentConfiguration.Development]: async () =>
+      new DisabledCertificateStore(),
   });
 
   const domainRateLimit = new EnvironmentBinding<IDomainRateLimitService>({
@@ -314,5 +365,6 @@ export const createApplicationConfigurationBindingsManager = async () => {
     ensResolver,
     dnsQuery,
     dataUrlResolverService,
+    certificateStore,
   };
 };

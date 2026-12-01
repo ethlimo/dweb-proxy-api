@@ -94,5 +94,17 @@
     "type": "none",
     "contentHash": null,
     "additionalInfo": {}
+  },
+  {
+    "name": "tonsite.eth",
+    "type": "adnl",
+    "contentHash": "adnl://61bd855da6c07e8d1c807e880c2a9a6272011cfc2b34b2e9de32cd37ff6f4ae5",
+    "additionalInfo": {}
+  },
+  {
+    "name": "tonbag.eth",
+    "type": "ton-storage",
+    "contentHash": "ton-storage://ffeeddccbbaa00998877665544332211ffeeddccbbaa00998877665544332211",
+    "additionalInfo": {}
   }
 ]

@@ -1,39 +1,61 @@
+import type { AbstractProvider } from "ethers";
 import {
   FallbackProvider,
   FetchRequest,
   JsonRpcProvider,
-  AbstractProvider,
+  Interface,
+  isError,
 } from "ethers";
-import { ILoggerService } from "dweb-api-types/logger";
-import { IRequestContext } from "dweb-api-types/request-context";
-import {
+import type { ILoggerService } from "dweb-api-types/logger";
+import type { IRequestContext } from "dweb-api-types/request-context";
+import type {
   DecodedCodecString,
   DecodedDataUri,
   DecodedDataUrl,
   IDataUrlResolverService,
   IEnsServiceDataUrlRet,
   INameService,
+  NoResolver,
 } from "dweb-api-types/name-service";
-import {
+import type {
   IConfigurationEthereum,
   IConfigurationEthereumFailover,
 } from "dweb-api-types/config";
 import { getContentHashFallback } from "./utils.js";
 import { FailoverJsonRpcProvider } from "./FailoverJsonRpcProvider.js";
-import { Interface } from "ethers";
-import { ICacheService } from "dweb-api-types/cache";
+import type { ICacheService } from "dweb-api-types/cache";
 import { executeHook } from "@ethlimo/ens-hooks";
-import { RecordEntryDecodedEIP8121Hook } from "dweb-api-types/ens-resolver";
-// Side-effect import: patches ethers v6 to add ENSv2 support.
-import "@ensdomains/ethers-patch-v6";
+import type { RecordEntryDecodedEIP8121Hook } from "dweb-api-types/ens-resolver";
+
+// On mainnet and sepolia ethers 6.17 finds the resolver with the Universal
+// Resolver's requireResolver() and doesn't catch anything (ens-resolver.js
+// fromName), so a name without a resolver throws instead of returning null.
+// Only those reverts mean "no resolver"; RPC errors are still thrown, so an
+// outage is never cached as a missing name.
+const findResolver = async (provider: AbstractProvider, name: string) => {
+  try {
+    return await provider.getResolver(name);
+  } catch (e) {
+    if (
+      isError(e, "CALL_EXCEPTION") &&
+      (e.revert?.name === "ResolverNotFound" ||
+        e.revert?.name === "ResolverNotContract")
+    ) {
+      return null;
+    }
+    throw e;
+  }
+};
 
 const getEnsContentHash = async (
   request: IRequestContext,
   provider: AbstractProvider,
   logger: ILoggerService,
   name: string,
-): Promise<DecodedCodecString | DecodedDataUri | DecodedDataUrl | null> => {
-  const res = await provider.getResolver(name);
+): Promise<
+  DecodedCodecString | DecodedDataUri | DecodedDataUrl | NoResolver | null
+> => {
+  const res = await findResolver(provider, name);
   if (!res) {
     logger.debug("no resolver", {
       ...request,
@@ -42,7 +64,7 @@ const getEnsContentHash = async (
         name: name,
       },
     });
-    return null;
+    return { _tag: "NoResolver" };
   }
   try {
     const contentHash = await res.getContentHash();
@@ -53,8 +75,9 @@ const getEnsContentHash = async (
       }) ||
       null
     );
-  } catch (e: any) {
-    if (e?.code === "UNSUPPORTED_OPERATION" && e?.info?.data) {
+  } catch (e) {
+    const err = e as { code?: string; info?: { data?: string } } | null;
+    if (err?.code === "UNSUPPORTED_OPERATION" && err.info?.data) {
       logger.debug("entering fallback", {
         ...request,
         origin: "getEnsContentHash",
@@ -66,7 +89,7 @@ const getEnsContentHash = async (
       return getContentHashFallback(
         request,
         logger,
-        e.info.data,
+        err.info.data,
         name,
         "EnsService",
       );
@@ -146,9 +169,13 @@ export class EnsService implements INameService, IDataUrlResolverService {
     const providers: JsonRpcProvider[] =
       quorum <= 1
         ? [
-            new FailoverJsonRpcProvider(urls.map(endpoint), undefined, {
-              staticNetwork: true,
-            }),
+            new FailoverJsonRpcProvider(
+              urls.map(endpoint),
+              ethereumConfig.getChainId(),
+              {
+                staticNetwork: true,
+              },
+            ),
           ]
         : urls.map(
             (url) =>
@@ -183,7 +210,9 @@ export class EnsService implements INameService, IDataUrlResolverService {
   async getContentHash(
     request: IRequestContext,
     name: string,
-  ): Promise<DecodedCodecString | DecodedDataUri | DecodedDataUrl | null> {
+  ): Promise<
+    DecodedCodecString | DecodedDataUri | DecodedDataUrl | NoResolver | null
+  > {
     const res = await getEnsContentHash(
       request,
       this.provider,
@@ -237,8 +266,6 @@ export class EnsService implements INameService, IDataUrlResolverService {
         },
       });
       throw new Error(`ENS Data URL hook execution failed: ${ret.message}`);
-    } else {
-      ret.data;
     }
 
     this._logger.debug("resolveDataUrl", {

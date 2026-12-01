@@ -16,6 +16,7 @@ const fakeRpc = (
   delayMs: number,
   tag: string,
   fail?: "http500" | "revert",
+  chainId = "0x1",
 ): Promise<FakeRpc> =>
   new Promise((resolve) => {
     let calls = 0;
@@ -39,7 +40,7 @@ const fakeRpc = (
                 id: r.id,
                 result:
                   r.method === "eth_chainId"
-                    ? "0x1"
+                    ? chainId
                     : r.method === "eth_blockNumber"
                       ? "0x10"
                       : "0x" + tag.repeat(32),
@@ -120,6 +121,7 @@ const callError = async (ens: EnsService) => {
 };
 
 const backupResult = "0x" + "bb".repeat(32);
+const secondBackupResult = "0x" + "cc".repeat(32);
 
 describe("EnsService RPC timeouts and failover", function () {
   after(() => {
@@ -175,6 +177,20 @@ describe("EnsService RPC timeouts and failover", function () {
     });
 
     expect(await call(ens)).to.equal(backupResult);
+  });
+
+  it("skips failover endpoints on the wrong chain", async function () {
+    const primary = await fakeRpc(0, "aa", "http500");
+    const wrongChain = await fakeRpc(0, "bb", undefined, "0x5");
+    const secondBackup = await fakeRpc(0, "cc");
+    const ens = ensService([primary.url, wrongChain.url, secondBackup.url], {
+      request: 7000,
+      stall: 200,
+    });
+
+    expect(await call(ens)).to.equal(secondBackupResult);
+    expect(wrongChain.calls()).to.equal(0);
+    expect(secondBackup.calls()).to.equal(1);
   });
 
   it("uses the failover endpoint when the primary is down", async function () {

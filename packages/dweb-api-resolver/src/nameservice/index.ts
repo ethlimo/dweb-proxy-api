@@ -1,7 +1,7 @@
-import { IRequestContext } from "dweb-api-types/request-context";
-import { ILoggerService } from "dweb-api-types/logger";
-import { INameService, INameServiceFactory } from "dweb-api-types/name-service";
-import { IConfigurationBase } from "dweb-api-types/config";
+import type { IRequestContext } from "dweb-api-types/request-context";
+import type { ILoggerService } from "dweb-api-types/logger";
+import type { INameService, INameServiceFactory } from "dweb-api-types/name-service";
+import type { IConfigurationBase } from "dweb-api-types/config";
 export type Tag = "IEnsServiceError";
 export type ErrorType = "error";
 

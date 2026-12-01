@@ -4,8 +4,15 @@ import sinon from "sinon";
 import cluster from "node:cluster";
 import { runClustered } from "./cluster.js";
 import {
+  CLUSTER_CLIENT_RATE_KEY_ENV,
+  defaultClientRateKey,
+} from "./clientRateLimit.js";
+import {
   TestConfigurationService,
+  parseNonNegativeInteger,
   parsePositiveInt,
+  parsePositiveInteger,
+  parseTcpPort,
 } from "../configuration/index.js";
 import { Server } from "./index.js";
 import { DataUrlProxy } from "./DataUrlProxy.js";
@@ -48,6 +55,45 @@ describe("parsePositiveInt", function () {
   it("accepts floating-point strings that truncate to a positive integer", function () {
     // parseInt("2.9") === 2, which is >= 1
     expect(parsePositiveInt("2.9", 7)).to.equal(2);
+  });
+});
+
+describe("strict integer configuration", function () {
+  it("parses complete positive integer strings", function () {
+    expect(parsePositiveInteger("300", 100)).to.equal(300);
+    expect(parsePositiveInteger(" 300 ", 100)).to.equal(300);
+  });
+
+  it("uses the fallback for fractional, trailing, or unsafe values", function () {
+    expect(parsePositiveInteger("1.5", 5000)).to.equal(5000);
+    expect(parsePositiveInteger("60junk", 60)).to.equal(60);
+    expect(parsePositiveInteger("9007199254740992", 60)).to.equal(60);
+  });
+
+  it("accepts a non-negative limit and rejects invalid values", function () {
+    expect(parseNonNegativeInteger("LIMIT", undefined, 0)).to.equal(0);
+    expect(parseNonNegativeInteger("LIMIT", "0", 10)).to.equal(0);
+    expect(parseNonNegativeInteger("LIMIT", "25", 0)).to.equal(25);
+    expect(() => parseNonNegativeInteger("LIMIT", "-1", 0)).to.throw(
+      "LIMIT must be a non-negative integer",
+    );
+    expect(() => parseNonNegativeInteger("LIMIT", "Infinity", 0)).to.throw(
+      "LIMIT must be a non-negative integer",
+    );
+  });
+});
+
+describe("parseTcpPort", function () {
+  it("accepts the valid TCP port range", function () {
+    expect(parseTcpPort("1", 0)).to.equal(1);
+    expect(parseTcpPort("65535", 0)).to.equal(65_535);
+  });
+
+  it("returns the fallback for malformed or out-of-range values", function () {
+    expect(parseTcpPort("0", 0)).to.equal(0);
+    expect(parseTcpPort("9090junk", 0)).to.equal(0);
+    expect(parseTcpPort("65536", 0)).to.equal(0);
+    expect(parseTcpPort("99999", 1234)).to.equal(1234);
   });
 });
 
@@ -218,6 +264,58 @@ describe("cluster startup", function () {
       expect(startCalled).to.be.true;
     });
 
+    function stubLogger() {
+      return {
+        error: sinon.stub(),
+        warn: sinon.stub(),
+        info: sinon.stub(),
+        debug: sinon.stub(),
+      };
+    }
+
+    it("logs and exits when start() fails instead of leaving an idle process", async function () {
+      const exit = sandbox.stub(process, "exit");
+      const logger = stubLogger();
+      clusterCleanup = runClustered(
+        () => {
+          throw new Error("start boom");
+        },
+        { workers: 1, logger: logger as any },
+      );
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(exit.calledOnceWithExactly(1)).to.equal(true);
+      const call = logger.error
+        .getCalls()
+        .find((c) => c.args[0] === "worker failed to start");
+      expect(call?.args[1].context).to.include({ errorMessage: "start boom" });
+    });
+
+    it("logs a failed heartbeat send instead of throwing", async function () {
+      const logger = stubLogger();
+      const original = process.send;
+      const sendError = new Error("channel closed");
+      // Like Node: without a callback a failed send surfaces as an uncaught error.
+      process.send = ((_msg: unknown, _h: unknown, _o: unknown, cb?: unknown) => {
+        if (typeof cb !== "function") throw sendError;
+        (cb as (e: Error) => void)(sendError);
+        return false;
+      }) as typeof process.send;
+      try {
+        clusterCleanup = runClustered(() => {}, {
+          workers: 1,
+          heartbeatMs: 10,
+          logger: logger as any,
+        });
+        await new Promise<void>((resolve) => setTimeout(resolve, 60));
+      } finally {
+        process.send = original;
+      }
+      const call = logger.warn
+        .getCalls()
+        .find((c) => c.args[0] === "heartbeat send failed");
+      expect(call?.args[1].context).to.include({ errorMessage: "channel closed" });
+    });
+
     it("runs in non-clustered mode (calls start()) when workers is 1", function () {
       let startCalled = false;
       clusterCleanup = runClustered((_registerServer) => {
@@ -234,6 +332,28 @@ describe("cluster startup", function () {
       // In the primary process start() is never called — workers are forked instead.
       expect(startCalled).to.be.false;
       expect((cluster.fork as sinon.SinonStub).callCount).to.equal(2);
+    });
+
+    it("hands every worker, re-forked ones included, the same client rate limit key", function () {
+      clusterCleanup = runClustered(() => {}, { workers: 2 });
+      const fork = cluster.fork as sinon.SinonStub;
+      // a worker that dies unexpectedly is replaced through forkWorker too
+      const exitListeners = cluster.listeners("exit");
+      exitListeners[exitListeners.length - 1](
+        { id: 1, exitedAfterDisconnect: false } as any,
+        1,
+        null,
+      );
+
+      expect(fork.callCount).to.equal(3);
+      const keys = fork
+        .getCalls()
+        .map((c) => c.args[0]?.[CLUSTER_CLIENT_RATE_KEY_ENV]);
+      expect(keys[0]).to.match(/^[0-9a-f]{64}$/);
+      expect(new Set(keys).size).to.equal(1);
+      expect(
+        defaultClientRateKey({ [CLUSTER_CLIENT_RATE_KEY_ENV]: keys[0] }),
+      ).to.deep.equal(Buffer.from(keys[0], "hex"));
     });
 
     it("accepts custom options without throwing", function () {

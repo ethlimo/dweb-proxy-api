@@ -13,26 +13,31 @@ import {
   errorHandler,
 } from "../expressErrors/index.js";
 import cors from "cors";
-import { IDomainQueryService } from "../services/DomainsQueryService/index.js";
-import { ILoggerService } from "dweb-api-types/logger";
-import { IDnsQuery } from "../dnsquery/index.js";
-import { IArweaveResolver } from "dweb-api-types/arweave";
+import type { IDomainQueryService } from "../services/DomainsQueryService/index.js";
+import type { ILoggerService } from "dweb-api-types/logger";
+import type { IDnsQuery } from "../dnsquery/index.js";
+import type { IArweaveResolver } from "dweb-api-types/arweave";
 import {
   getDomainOfRequestFromGet,
   getTraceIdFromRequest,
+  describeError,
+  parentName,
   isDomainNameTooLong,
 } from "../utils/index.js";
-import { IDomainRateLimitService } from "../services/DomainRateLimit/index.js";
-import { IRequestContext } from "dweb-api-types/request-context";
+import type { ICertificateStore } from "dweb-api-types/certificate-store";
+import { DisabledCertificateStore } from "../services/CertificateStore/index.js";
+import type { IDomainRateLimitService } from "../services/DomainRateLimit/index.js";
+import type { IRequestContext } from "dweb-api-types/request-context";
 import {
   ensureTrailingSlash,
   recordToProxyRecord,
 } from "dweb-api-resolver/resolver/utils";
-import { ServerConfiguration } from "../configuration/index.js";
-import { IHostnameSubstitutionService } from "dweb-api-resolver/HostnameSubstitutionService";
-import { IDataUrlResolverService } from "dweb-api-types/name-service";
-import { ProxyRecord } from "dweb-api-types/dweb-api-resolver";
+import type { ServerConfiguration } from "../configuration/index.js";
+import type { IHostnameSubstitutionService } from "dweb-api-resolver/HostnameSubstitutionService";
+import type { IDataUrlResolverService } from "dweb-api-types/name-service";
+import type { ProxyRecord } from "dweb-api-types/dweb-api-resolver";
 import { type Server as NodeHttpServer } from "http";
+import { applyTrustProxy, clientRateLimit } from "./clientRateLimit.js";
 
 interface ProxyServerErrorNotSupported {
   _type: "ProxyServerNotSupported";
@@ -62,6 +67,21 @@ type ProxyServerLogicRet =
       ret: IEnsResolverServiceResolveEnsRet;
     };
 
+// Overall bound on a certificate store lookup, credential refresh included.
+// Past it the parent budget fails open so Caddy's ask never times out.
+const CERTIFICATE_STORE_DEADLINE_MS = 1500;
+
+function withDeadline<T>(p: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(
+      () => reject(new Error(`certificate store lookup exceeded ${ms}ms`)),
+      ms,
+    );
+  });
+  return Promise.race([p, deadline]).finally(() => clearTimeout(timer));
+}
+
 const askExpress = express();
 const dnsqueryExpress = express();
 const proxyExpress = express();
@@ -78,6 +98,7 @@ export class SharedServer {
   _domainRateLimitService: IDomainRateLimitService;
   _hostnameSubstitutionService: IHostnameSubstitutionService;
   _dataUrlResolverService: IDataUrlResolverService | null;
+  _certificateStore: ICertificateStore;
 
   constructor(
     configurationService: ServerConfiguration,
@@ -89,6 +110,7 @@ export class SharedServer {
     domainRateLimitService: IDomainRateLimitService,
     hostnameSubstitutionService: IHostnameSubstitutionService,
     dataUrlResolverService: IDataUrlResolverService | null,
+    certificateStore: ICertificateStore = new DisabledCertificateStore(),
   ) {
     this._configurationService = configurationService;
     this._logger = logger;
@@ -99,6 +121,17 @@ export class SharedServer {
     this._domainRateLimitService = domainRateLimitService;
     this._hostnameSubstitutionService = hostnameSubstitutionService;
     this._dataUrlResolverService = dataUrlResolverService;
+    this._certificateStore = certificateStore;
+    if (
+      certificateStore instanceof DisabledCertificateStore &&
+      configurationService.getConfigAskEndpoint().getParentRateLimit() > 0
+    ) {
+      logger.warn("ASK_PARENT_RATE_LIMIT is set but ASK_CERT_STORE is none", {
+        trace_id: "UNDEFINED_TRACE_ID",
+        origin: "caddy",
+        context: { effect: "parent certificate budget disabled" },
+      });
+    }
   }
 
   requestHandler = async (
@@ -248,6 +281,17 @@ export class SharedServer {
     }
 
     const _exhaustiveCheck: never = content;
+    // runtime safety net for schema drift: respond instead of hanging
+    this._logger.error("unhandled proxy record type", {
+      ...request,
+      origin: "requestHandler",
+      context: {
+        host: req.get("host"),
+        content,
+      },
+    });
+    res.writeHead(500);
+    res.end();
     return _exhaustiveCheck;
   };
 
@@ -256,7 +300,7 @@ export class SharedServer {
     if (!host) {
       throw "Unexpected host header not set";
     }
-    let hostFromHeader = host.split(":")[0];
+    const hostFromHeader = host.split(":")[0];
     return this._hostnameSubstitutionService.substituteHostname(hostFromHeader);
   };
   proxyServerLogic = async (
@@ -274,7 +318,7 @@ export class SharedServer {
         ...request,
         origin: "proxyServerLogic",
         context: {
-          error: e,
+          ...describeError(e),
         },
       });
       return {
@@ -299,7 +343,7 @@ export class SharedServer {
         ...request,
         origin: "proxyServerLogic",
         context: {
-          error: e,
+          ...describeError(e),
         },
       });
       return {
@@ -358,7 +402,7 @@ export class Server extends SharedServer {
         ...request,
         origin: "proxyServer",
         context: {
-          error: e,
+          ...describeError(e),
           hostname: hostname,
         },
       });
@@ -411,21 +455,18 @@ export class Server extends SharedServer {
       try {
         await this.requestHandler(request, isError.ret.record, req, res);
       } catch (e) {
-        // requestHandler can throw for records we can't map to a gateway
-        // url, e.g. an IPNS name too long for a DNS label. Answer with a
-        // 500 here instead of leaving the rejection unhandled.
-        this._logger.error("error while handling resolved record", {
+        this._logger.error("unrecoverable error", {
           ...request,
           origin: "proxyServer",
           context: {
-            error: e,
+            ...describeError(e),
             hostname: hostname,
           },
         });
         if (!res.headersSent) {
           res.writeHead(500);
+          res.end();
         }
-        res.end();
       }
       return null;
     }
@@ -440,6 +481,28 @@ export class Server extends SharedServer {
     200 -> success, otherwise no cert
   */
   public caddy = async (req: Request, res: Response): Promise<null> => {
+    // Any failure (e.g. Redis down under a rate limiter) answers 500 here
+    // rather than escaping the handler.
+    try {
+      return await this.caddyUnguarded(req, res);
+    } catch (e) {
+      this._logger.error("unrecoverable error", {
+        trace_id: getTraceIdFromRequest(req),
+        origin: "caddy",
+        context: { ...describeError(e), domain: req.query["domain"] },
+      });
+      if (!res.headersSent) {
+        res.writeHead(500);
+        res.end();
+      }
+      return null;
+    }
+  };
+
+  private caddyUnguarded = async (
+    req: Request,
+    res: Response,
+  ): Promise<null> => {
     const askEndpointConfig = this._configurationService.getConfigAskEndpoint();
     const socialsEndpointConfig =
       this._configurationService.getConfigEnsSocialsEndpoint();
@@ -510,7 +573,7 @@ export class Server extends SharedServer {
         origin: "caddy",
         context: {
           hostname: hostname,
-          error: e,
+          ...describeError(e),
         },
       });
       res.writeHead(500);
@@ -531,25 +594,118 @@ export class Server extends SharedServer {
         return null;
       }
     } else {
+      // A name without a resolver gets no certificate, socials or not. One
+      // with a resolver but no contenthash only gets one when the socials
+      // redirect is enabled.
       if (
-        (isError.ret.record?._tag === "ens-socials-redirect" ||
-          !isError.ret.resolverExists) &&
-        !socialsEndpointConfig.getEnsSocialsEndpoint
+        !isError.ret.resolverExists ||
+        (isError.ret.record?._tag === "ens-socials-redirect" &&
+          !socialsEndpointConfig.getEnsSocialsEndpoint)
       ) {
         res.writeHead(404);
-      } else {
-        res.writeHead(200);
+        res.end();
+        return null;
       }
+
+      const parentDenied = await this.parentCertificateBudgetExceeded(
+        request,
+        askEndpointConfig,
+        hostname,
+        hostname_obj.raw_sni,
+        !!req.headers["x-health-check"],
+      );
+      res.writeHead(parentDenied ? 429 : 200);
       res.end();
       return null;
     }
     return isError; //this should be of type never, otherwise there's an unexhausted codepath
+  };
+
+  /**
+   * Parent certificate budget. Runs only on the path that is about to
+   * return 200. Returns true when the request must be denied (429).
+   * Fails open on store errors: honest cache-miss handshakes and renewals
+   * must keep working during a store outage.
+   */
+  private parentCertificateBudgetExceeded = async (
+    request: IRequestContext,
+    askEndpointConfig: ReturnType<ServerConfiguration["getConfigAskEndpoint"]>,
+    hostname: string,
+    rawSni: string,
+    healthCheck: boolean,
+  ): Promise<boolean> => {
+    if (healthCheck) return false;
+    const globalLimit = askEndpointConfig.getParentRateLimit();
+    if (globalLimit <= 0) return false;
+
+    // no store, no budget: warned once at construction instead of per request
+    if (this._certificateStore instanceof DisabledCertificateStore)
+      return false;
+
+    const parent = parentName(hostname);
+    if (parent === null) return false; // not subdomain issuance
+
+    const limit =
+      askEndpointConfig.getParentRateOverride(parent) ?? globalLimit;
+    if (limit <= 0) return false; // exempt
+
+    let hasCert: boolean;
+    try {
+      hasCert = await withDeadline(
+        this._certificateStore.hasCertificate(request, rawSni),
+        CERTIFICATE_STORE_DEADLINE_MS,
+      );
+    } catch (e) {
+      this._logger.error("certificate store lookup failed", {
+        ...request,
+        origin: "caddy",
+        context: { parent, hostname, ...describeError(e) },
+      });
+      return false;
+    }
+    if (hasCert) return false;
+
+    // counted once per name: Caddy re-asks on every handshake until the
+    // certificate lands, and a name whose issuance fails must not drain the
+    // parent's budget on its own
+    const r = await this._domainRateLimitService.incrementRateLimitOnce(
+      request,
+      parent,
+      rawSni,
+      limit,
+      askEndpointConfig.getParentRatePeriod(),
+      "parent_rate_limit/",
+    );
+    if (r.countOverMax) {
+      this._logger.error("parent rate limited", {
+        ...request,
+        origin: "caddy",
+        context: { parent, hostname, count: r.count, limit },
+      });
+      return true;
+    }
+    return false;
   };
   start = (registerServer: (server: NodeHttpServer) => void = () => {}) => {
     const routerConfig = this._configurationService.getRouterConfig();
     const dnsqueryRouterConfig =
       this._configurationService.getDnsqueryRouterConfig();
     const askRouterConfig = this._configurationService.getAskRouterConfig();
+
+    // opt-in per client ip limit, see CLIENT_RATE_LIMIT (dweb-proxy-api only,
+    // disabled by default). Has to be registered before the routes.
+    const trustProxy = this._configurationService
+      .getClientRateLimitConfig()
+      .getTrustProxy();
+    const rateLimit = clientRateLimit(
+      this._configurationService,
+      this._domainRateLimitService,
+      this._logger,
+    );
+    for (const app of [proxyExpress, dnsqueryExpress]) {
+      applyTrustProxy(app, trustProxy);
+      app.use(rateLimit);
+    }
 
     proxyExpress.all("/{*splat}", this.proxyServer.bind(this));
     proxyExpress.use(errorHandler(this._logger, "proxyServer"));
@@ -571,6 +727,7 @@ export class Server extends SharedServer {
         await this._DnsQuery.dnsqueryGet(req, res);
       },
     );
+
     dnsqueryExpress.use(errorHandler(this._logger, "dnsquery"));
 
     if (dnsqueryRouterConfig.getDnsqueryRouterEnabled()) {
