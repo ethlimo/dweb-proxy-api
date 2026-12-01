@@ -14,3 +14,4 @@ warpdb
 
 # local-gateway
 ./local_gateway/data
+.agents/
