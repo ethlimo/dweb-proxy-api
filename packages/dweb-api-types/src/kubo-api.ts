@@ -1,4 +1,4 @@
-import { IRequestContext } from "./request-context.js";
+import type { IRequestContext } from "./request-context.js";
 
 export interface IKuboApiService {
   resolveIpnsName(

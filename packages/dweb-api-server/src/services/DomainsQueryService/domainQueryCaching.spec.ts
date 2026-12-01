@@ -29,11 +29,13 @@ class ScriptedDomainsApi implements IDomainQuerySuperagentService {
     const answer = this.answers.get(domain)?.shift() ?? 404;
     if (typeof answer === "number") {
       return {
+        status: answer,
         error: { status: answer, message: `status ${answer}`, path: "/query" },
         text: "",
       } as unknown as Response;
     }
     return {
+      status: 200,
       error: null,
       text: JSON.stringify({ domain, ...answer }),
     } as unknown as Response;

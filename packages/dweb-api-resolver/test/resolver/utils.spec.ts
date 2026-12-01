@@ -215,6 +215,26 @@ describe("constructUrlWithPort", () => {
     });
   });
 
+  describe("Userinfo handling", () => {
+    for (const target of [
+      "https://user:pw@example.com:8443/path",
+      "https://user@example.com:8443/path",
+      "https://:token@example.com:8443/path",
+    ]) {
+      it(`should keep the userinfo of ${target} like url.toString()`, () => {
+        const url = new URL(target);
+        const result = constructUrlWithPort(url, "8443");
+        expect(result).to.equal(url.toString());
+      });
+    }
+
+    it("should keep a password without a username with a default port", () => {
+      const url = new URL("https://:token@example.com:443");
+      const result = constructUrlWithPort(url, "443");
+      expect(result).to.equal("https://:token@example.com:443/");
+    });
+  });
+
   describe("IPv6 address handling", () => {
     it("should bracket IPv6 address when adding port", () => {
       const url = new URL("https://[::1]");

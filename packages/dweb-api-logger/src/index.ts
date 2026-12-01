@@ -1,9 +1,10 @@
-import { createLogger, format, transports, Logger } from "winston";
-import {
+import type { Logger } from "winston";
+import { createLogger, format, transports } from "winston";
+import type {
   ILoggerService,
   ILoggerServiceContext,
 } from "dweb-api-types/logger";
-import { IConfigurationLogger } from "dweb-api-types/config";
+import type { IConfigurationLogger } from "dweb-api-types/config";
 
 export class LoggerService implements ILoggerService {
   _configurationService: IConfigurationLogger;
@@ -11,15 +12,24 @@ export class LoggerService implements ILoggerService {
 
   constructor(configurationService: IConfigurationLogger) {
     this._configurationService = configurationService;
+    // timestamps are opt-in so existing log consumers see no schema change
+    const logFormat =
+      process.env.LOG_TIMESTAMP === "true"
+        ? format.combine(format.timestamp(), format.json())
+        : format.json();
     this._logger = createLogger({
       level: this._configurationService.getLoggerConfig().getLevel(),
-      format: format.json(),
+      format: logFormat,
       defaultMeta: { service: "limo-proxy" },
     }).add(
       new transports.Console({
-        format: format.json(),
+        format: logFormat,
       }),
     );
+    // an unhandled 'error' event on the logger stream crashes the process
+    this._logger.on("error", (err) => {
+      console.error("logger transport error", err);
+    });
   }
 
   internal_log(
@@ -27,11 +37,15 @@ export class LoggerService implements ILoggerService {
     msg: string,
     context: ILoggerServiceContext,
   ) {
-    this._logger.log({
-      level: severity,
-      message: msg,
-      ...context,
-    });
+    try {
+      this._logger.log({
+        level: severity,
+        message: msg,
+        ...context,
+      });
+    } catch (e) {
+      console.error("logger failure", e);
+    }
   }
 
   public warn(msg: string, context: ILoggerServiceContext) {
@@ -52,7 +66,7 @@ type TestLoggerServiceEnum = "warn" | "error" | "info" | "debug";
 type TestLoggerServiceMsg = {
   severity: TestLoggerServiceEnum;
   message: string;
-  ctx: any;
+  ctx: ILoggerServiceContext | null;
 };
 
 /**
@@ -72,7 +86,7 @@ export class TestLoggerService implements ILoggerService {
   public warn(msg: string) {
     this.msgs.push({ severity: "warn", message: msg, ctx: null });
   }
-  public error(msg: string, ctx: any) {
+  public error(msg: string, ctx: ILoggerServiceContext) {
     this.msgs.push({ severity: "error", message: msg, ctx: ctx });
   }
   public info(msg: string) {
@@ -83,8 +97,8 @@ export class TestLoggerService implements ILoggerService {
   }
   public logMessages() {
     for (let i = 0; i < this.msgs.length; i++) {
-      let msg = this.msgs[i];
-      this._logger[msg.severity](msg.message, msg.ctx);
+      const msg = this.msgs[i];
+      this._logger[msg.severity](msg.message, msg.ctx as ILoggerServiceContext);
     }
     this.clearMessages();
   }

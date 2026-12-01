@@ -1,13 +1,10 @@
 import type { IRequestContext } from "dweb-api-types/request-context";
+import type { Server as NodeHttpServer } from "node:http";
 import express from "express";
-import { getTraceIdFromRequest } from "../utils/index.js";
+import { describeError, getTraceIdFromRequest } from "../utils/index.js";
 import { SharedServer } from "./index.js";
 import { DecodedEIP8121HookSchema } from "dweb-api-types/ens-resolver";
-import {
-  isError,
-  errorBuilder,
-  errorHandler,
-} from "../expressErrors/index.js";
+import { isError, errorBuilder, errorHandler } from "../expressErrors/index.js";
 
 //this function should not copy
 function getByteLength(str: string) {
@@ -21,28 +18,39 @@ function formatBytesToKiB(bytes: number): string {
   return kib.toFixed(2) + " KiB";
 }
 
-// Splits a data url (RFC 2397) into media type and content. The media type
-// can't contain a comma, so everything after the first one is content, commas
-// and line breaks included.
-function parseDataUrl(
+// Decodes a data url with Node's fetch, which implements the WHATWG data: URL
+// processor browsers use: percent-decoding (before base64 too), whitespace
+// around the media type and ";base64", and text/plain for a missing or
+// invalid media type. It is decoded locally, nothing goes over the network.
+// The URL parser drops tabs and line breaks (and trailing control characters
+// and spaces), so those are escaped in the content first; percent-decoding
+// restores them, keeping the content as written. Returns null for anything
+// that isn't a data url.
+async function decodeDataUrl(
   dataUrl: string,
-): { mimeType: string; isBase64: boolean; body: string } | null {
+): Promise<{ mimeType: string; body: Buffer } | null> {
   const comma = dataUrl.indexOf(",");
-  if (!dataUrl.startsWith("data:") || comma === -1) {
+  if (comma === -1) {
     return null;
   }
-  let mimeType = dataUrl.slice("data:".length, comma);
-  const isBase64 = mimeType.toLowerCase().endsWith(";base64");
-  if (isBase64) {
-    mimeType = mimeType.slice(0, -";base64".length);
+  const escaped =
+    dataUrl.slice(0, comma + 1) +
+    dataUrl
+      .slice(comma + 1)
+      .replace(
+        /[\x00-\x20]/g,
+        (c) => "%" + c.charCodeAt(0).toString(16).padStart(2, "0"),
+      );
+  try {
+    const res = await fetch(escaped);
+    return {
+      mimeType:
+        res.headers.get("content-type") ?? "text/plain;charset=US-ASCII",
+      body: Buffer.from(await res.arrayBuffer()),
+    };
+  } catch {
+    return null;
   }
-  // no type given means text/plain, a bare ";charset=..." keeps the charset
-  if (mimeType === "") {
-    mimeType = "text/plain;charset=US-ASCII";
-  } else if (mimeType.startsWith(";")) {
-    mimeType = "text/plain" + mimeType;
-  }
-  return { mimeType, isBase64, body: dataUrl.slice(comma + 1) };
 }
 
 export class DataUrlProxy extends SharedServer {
@@ -56,7 +64,7 @@ export class DataUrlProxy extends SharedServer {
     });
   }
 
-  start(registerServer: (server: import("http").Server) => void = () => {}) {
+  start(registerServer: (server: NodeHttpServer) => void = () => {}) {
     const app = express();
     const port = this._configurationService
       .getDataUrlServerConfig()
@@ -136,7 +144,7 @@ export class DataUrlProxy extends SharedServer {
             origin: "DataUrlProxy/get",
             context: {
               ensname,
-              error,
+              ...describeError(error),
             },
           });
           throw error;
@@ -156,17 +164,13 @@ export class DataUrlProxy extends SharedServer {
           );
           return;
         }
-        const parsed = parseDataUrl(data);
-        if (!parsed) {
+        const decoded = await decodeDataUrl(data);
+        if (!decoded) {
           errorBuilder(res, 400, "Invalid data URL");
           return;
         }
 
-        const { mimeType, isBase64, body: dataBody } = parsed;
-
-        const buffer = isBase64
-          ? Buffer.from(dataBody, "base64")
-          : Buffer.from(decodeURIComponent(dataBody), "utf8");
+        const { mimeType, body: buffer } = decoded;
 
         res.writeHead(200, {
           "Content-Type": mimeType,
@@ -194,7 +198,7 @@ export class DataUrlProxy extends SharedServer {
         this._logger.error(`Error processing request for data URL`, {
           origin: "DataUrlProxy/get",
           trace_id: getTraceIdFromRequest(req),
-          context: { error },
+          context: { ...describeError(error) },
         });
         isError(res);
       });

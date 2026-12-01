@@ -10,9 +10,10 @@ import type {
   IConfigurationTon,
 } from "dweb-api-types/config";
 import { JsonLoggerService } from "dweb-api-logger/jsonlogger";
+import type {
+  IEnsResolverServiceResolveEnsRet} from "dweb-api-resolver/resolver";
 import {
-  EnsResolverService,
-  IEnsResolverServiceResolveEnsRet,
+  EnsResolverService
 } from "dweb-api-resolver/resolver";
 import { PassthroughCacheService } from "dweb-api-cache/passthrough";
 import { NameServiceFactory } from "dweb-api-resolver/nameservice";
@@ -26,7 +27,7 @@ import {
   trimExtraneousTrailingSlashes,
 } from "dweb-api-resolver/resolver/utils";
 import { recordNamespaceToUrlHandlerMap } from "dweb-api-resolver/resolver/const";
-import { ContentTypeParser } from "@helia/verified-fetch";
+import type { ContentTypeParser } from "@helia/verified-fetch";
 import { fileTypeFromBuffer } from "@sgtpooki/file-type";
 
 export type ServiceWorkerConfig = IConfigurationLogger &
@@ -112,7 +113,10 @@ export const createConfig = (
     }),
     getConfigTonBackend: () => ({
       getBackend: () => "http://adnl:8080",
-      getEnabled: () => true,
+      getEnabled: () => false,
+    }),
+    getConfigTonStorageBackend: () => ({
+      getBackend: () => "https://bag.resistance.dog",
     }),
     getConfigEnsSocialsEndpoint: () => ({
       getEnsSocialsEndpoint: null,

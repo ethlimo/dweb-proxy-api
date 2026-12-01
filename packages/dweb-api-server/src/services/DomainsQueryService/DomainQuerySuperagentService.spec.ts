@@ -28,8 +28,10 @@ describe("DomainQuerySuperagentService", function () {
       getDomainQueryConfig: () => ({
         getDomainsApiEndpoint: () => endpoint,
         getMaxHops: () => 5,
+        getBlacklistRecursion: () => true,
         getTimeoutMs: () => 200,
       }),
+      getBlacklistMaxLabels: () => 9,
     });
 
     let caught: any = null;

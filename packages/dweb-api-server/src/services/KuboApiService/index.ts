@@ -3,10 +3,14 @@ import superagent from "superagent";
 import type { IRequestContext } from "dweb-api-types/request-context";
 import { normalizeUrlFragmentForIpfsSubdomainGateway } from "dweb-api-resolver/resolver/utils";
 import type { IConfigurationKubo } from "dweb-api-types/config";
+import { describeError } from "../../utils/index.js";
 
 // The kubo url can carry basic auth credentials (https://user:pass@host/),
-// so it's only ever logged without them.
-function withoutCredentials(url: URL): string {
+// so it's only ever logged without them. The configuration is deep-copied
+// through JSON (getDefaultServerConfiguration), so at runtime the "URL" is
+// usually a string: parse it again before reading its parts.
+function withoutCredentials(value: URL | string): string {
+  const url = new URL(value);
   return `${url.protocol}//${url.host}${url.pathname}`;
 }
 
@@ -94,7 +98,11 @@ export class KuboApiService {
           context: {
             name,
             status: response.status,
-            message: response.body?.Message ?? response.text,
+            // capped: a proxy in front of kubo can answer with a whole
+            // html error page
+            message: String(
+              response.body?.Message ?? response.text ?? "",
+            ).slice(0, 512),
           },
         });
         return null;
@@ -102,12 +110,15 @@ export class KuboApiService {
         return response.body?.Path || null;
       }
     } catch (error) {
+      // Not the raw error: superagent attaches the response to some errors
+      // (e.g. a 3xx without a Location header), and it holds the request,
+      // Authorization header included.
       this.loggerService.error("failed to statically resolve IPNS name", {
         ...request,
         origin: "KuboApiService",
         context: {
           name,
-          error: error,
+          ...describeError(error),
         },
       });
       return null;

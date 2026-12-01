@@ -96,7 +96,14 @@ let buildAppContainer = async (): Promise<HarnessType> => {
 
 type TestCaseType = {
   name: string;
-  type: "ipfs" | "ipns" | "arweave" | "swarm" | "none";
+  type:
+    | "ipfs"
+    | "ipns"
+    | "arweave"
+    | "swarm"
+    | "adnl"
+    | "ton-storage"
+    | "none";
   contentHash?: string;
   additionalInfo: Partial<{
     arweave: {
@@ -273,7 +280,7 @@ const harness =
     }
     if (options.blacklisted) {
       if (options.blacklisted === "throws") {
-        //if the service errors, we want to be unavailable
+        //a failing domains api must not block resolution (fail open)
         harnessInput.testDomainQuerySuperagentService.error = true;
       } else {
         harnessInput.testDomainQuerySuperagentService.setBlacklist(
@@ -389,7 +396,7 @@ describe("Proxy API Integration Tests", function () {
         var testCase = { ...originalTestCase };
         testCase.name = subdomain + "." + originalTestCase.name;
         if (originalTestCase.options.blacklisted === "throws") {
-          //if the service errors, we want to be unavailable
+          //a failing domains api must not block resolution (fail open)
           harnessInput.testDomainQuerySuperagentService.error = true;
         } else {
           harnessInput.testDomainQuerySuperagentService.setBlacklist(
@@ -560,6 +567,80 @@ describe("Proxy API Integration Tests", function () {
   gen.registerTests(
     "x-content-location and x-content-path",
     ["name", "type"],
+    ["ensSocialsRedirect", "subdomainSupport", "dohQueryType"],
+    function (testCase) {
+      return testCase.type === "adnl";
+    },
+    async function (testCase) {
+      var { name, options } = testCase;
+      const { content_location, content_path, content_storage_type, res } =
+        await commonSetup(testCase);
+      if (options.blacklisted === true) {
+        expect(res.statusCode).to.be.equal(451);
+        expect(content_path).to.be.undefined;
+        expect(content_location).to.be.undefined;
+        expect(content_storage_type).to.be.undefined;
+        return;
+      }
+
+      if (options.ensError) {
+        expect(res.statusCode).to.be.equal(500);
+        expect(content_path).to.be.undefined;
+        expect(content_location).to.be.undefined;
+        expect(content_storage_type).to.be.undefined;
+        return;
+      }
+
+      expect(res.statusCode).to.be.equal(200);
+      // ADNL sites route by ENS name: {ensName}.<TON_TARGET host>, and the
+      // default test TON_TARGET is http://adnl:8080
+      expect(content_location).to.be.equal(`${name}.adnl:8080`);
+      expect(content_path).to.be.equal("/");
+      expect(content_storage_type).to.be.equal(
+        getCodecFromType(testCase.type as any),
+      );
+    },
+  );
+  gen.registerTests(
+    "x-content-location and x-content-path",
+    ["name", "type"],
+    ["ensSocialsRedirect", "subdomainSupport", "dohQueryType"],
+    function (testCase) {
+      return testCase.type === "ton-storage";
+    },
+    async function (testCase) {
+      var { contentHash, options } = testCase;
+      const { content_location, content_path, content_storage_type, res } =
+        await commonSetup(testCase);
+      if (options.blacklisted === true) {
+        expect(res.statusCode).to.be.equal(451);
+        expect(content_path).to.be.undefined;
+        expect(content_location).to.be.undefined;
+        expect(content_storage_type).to.be.undefined;
+        return;
+      }
+
+      if (options.ensError) {
+        expect(res.statusCode).to.be.equal(500);
+        expect(content_path).to.be.undefined;
+        expect(content_location).to.be.undefined;
+        expect(content_storage_type).to.be.undefined;
+        return;
+      }
+
+      expect(res.statusCode).to.be.equal(200);
+      expect(content_path).to.be.equal(
+        "/" + contentHash?.substring("ton-storage://".length) + "/",
+      );
+      expect(content_location).to.be.equal("bag");
+      expect(content_storage_type).to.be.equal(
+        getCodecFromType(testCase.type as any),
+      );
+    },
+  );
+  gen.registerTests(
+    "x-content-location and x-content-path",
+    ["name", "type"],
     ["subdomainSupport", "blacklisted", "dohQueryType"],
     function (testCase) {
       return testCase.type === "none";
@@ -633,6 +714,25 @@ describe("Proxy API Integration Tests", function () {
     );
     expect(res.header("x-content-path")).to.equal("/");
     expect(res.header("x-content-storage-type")).to.equal("ipns-ns");
+  });
+
+  it("should not crash on long IPNS fallback ens names that cannot be encoded", async () => {
+    const { content_location, content_path, content_storage_type, res } =
+      await commonSetup({
+        name: "m0kiwhm.e0cae0caww0xd8da6bf26964af9d7eed9e03e53415d37aa96045.jsonapi.eth",
+        type: "ipns",
+        additionalInfo: {},
+        contentHash:
+          "ipns://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.org",
+        options: populateDefaultOptions({
+          subdomainSupport: true,
+        }),
+      });
+
+    expect(res.statusCode).to.equal(500);
+    expect(content_location).to.be.undefined;
+    expect(content_path).to.be.undefined;
+    expect(content_storage_type).to.be.undefined;
   });
 
   it("should preserve port in X-Content-Location for arweave with explicit port", async () => {
@@ -861,7 +961,7 @@ describe("Proxy API Integration Tests", function () {
     expect(content_storage_type).to.be.equal("arweave-ns");
   });
 
-  it("should resolve an ADNL (TON Site) contenthash to the adnl gateway subdomain", async () => {
+  it("should resolve an ADNL (TON Site) contenthash to the ENS domain on the TON gateway", async () => {
     const { content_location, content_path, content_storage_type, res } =
       await commonSetup({
         name: "tonnet.eth",
@@ -874,10 +974,108 @@ describe("Proxy API Integration Tests", function () {
 
     expect(res.statusCode).to.be.equal(200);
     expect(content_location).to.be.equal(
-      "vq33bk5u3ah5di4qb7iqdbktjrheai47qvtjmxj3yzm2n77n5folewn.adnl:8080",
+      "tonnet.eth.adnl:8080",
     );
     expect(content_path).to.be.equal("/");
     expect(content_storage_type).to.be.equal("adnl");
+  });
+
+  it("should not append a port for an ADNL contenthash when TON_TARGET has no explicit port", async () => {
+    harnessInput.configurationService.set((conf) => {
+      conf.ton.backend = "https://adnl.website";
+    });
+    const { content_location, content_path, content_storage_type, res } =
+      await commonSetup({
+        name: "tonnet.eth",
+        type: "adnl",
+        contentHash:
+          "adnl://61bd855da6c07e8d1c807e880c2a9a6272011cfc2b34b2e9de32cd37ff6f4ae5",
+        additionalInfo: {},
+        options: populateDefaultOptions({}),
+      });
+
+    expect(res.statusCode).to.be.equal(200);
+    expect(content_location).to.be.equal(
+      "tonnet.eth.adnl.website",
+    );
+    expect(content_path).to.be.equal("/");
+    expect(content_storage_type).to.be.equal("adnl");
+  });
+
+  it("should preserve an explicit port for an ADNL contenthash when TON_TARGET has one", async () => {
+    harnessInput.configurationService.set((conf) => {
+      conf.ton.backend = "https://adnl.website:443";
+    });
+    const { content_location, content_path, content_storage_type, res } =
+      await commonSetup({
+        name: "tonnet.eth",
+        type: "adnl",
+        contentHash:
+          "adnl://61bd855da6c07e8d1c807e880c2a9a6272011cfc2b34b2e9de32cd37ff6f4ae5",
+        additionalInfo: {},
+        options: populateDefaultOptions({}),
+      });
+
+    expect(res.statusCode).to.be.equal(200);
+    expect(content_location).to.be.equal(
+      "tonnet.eth.adnl.website:443",
+    );
+    expect(content_path).to.be.equal("/");
+    expect(content_storage_type).to.be.equal("adnl");
+  });
+
+  it("should flatten multi-label ADNL names into a single gateway subdomain level", async () => {
+    const { content_location, content_path, content_storage_type, res } =
+      await commonSetup({
+        name: "forum.tonnet.eth",
+        type: "adnl",
+        contentHash:
+          "adnl://61bd855da6c07e8d1c807e880c2a9a6272011cfc2b34b2e9de32cd37ff6f4ae5",
+        additionalInfo: {},
+        options: populateDefaultOptions({}),
+      });
+
+    expect(res.statusCode).to.be.equal(200);
+    // the TLD label is kept, labels below it are flattened
+    expect(content_location).to.be.equal("forum-dtonnet.eth.adnl:8080");
+    expect(content_path).to.be.equal("/");
+    expect(content_storage_type).to.be.equal("adnl");
+  });
+
+  it("should escape hyphens when flattening ADNL names", async () => {
+    const { content_location, content_path, content_storage_type, res } =
+      await commonSetup({
+        name: "my-forum.tonnet.eth",
+        type: "adnl",
+        contentHash:
+          "adnl://61bd855da6c07e8d1c807e880c2a9a6272011cfc2b34b2e9de32cd37ff6f4ae5",
+        additionalInfo: {},
+        options: populateDefaultOptions({}),
+      });
+
+    expect(res.statusCode).to.be.equal(200);
+    expect(content_location).to.be.equal("my-hforum-dtonnet.eth.adnl:8080");
+    expect(content_path).to.be.equal("/");
+    expect(content_storage_type).to.be.equal("adnl");
+  });
+
+  it("should resolve a TON Storage (bag) contenthash to the ENS domain on the TON gateway", async () => {
+    const { content_location, content_path, content_storage_type, res } =
+      await commonSetup({
+        name: "storage.tonnet.eth",
+        type: "ton-storage",
+        contentHash:
+          "ton-storage://ffeeddccbbaa00998877665544332211ffeeddccbbaa00998877665544332211",
+        additionalInfo: {},
+        options: populateDefaultOptions({}),
+      });
+
+    expect(res.statusCode).to.be.equal(200);
+    expect(content_location).to.be.equal("bag");
+    expect(content_path).to.be.equal(
+      "/ffeeddccbbaa00998877665544332211ffeeddccbbaa00998877665544332211/",
+    );
+    expect(content_storage_type).to.be.equal("ton-storage");
   });
 
   it("should resolve a Basename (*.base.eth) via the Basenames service", async () => {
@@ -919,49 +1117,6 @@ describe("Proxy API Integration Tests", function () {
       "bafkreibyh6otmd37y7edohwbjwydmqpxxygarmrur7j4xwhjejnskw3kta",
     );
     expect(content_storage_type).to.be.equal("ipfs-ns");
-  });
-  it("should not append a port for an ADNL contenthash when TON_TARGET has no explicit port", async () => {
-    harnessInput.configurationService.set((conf) => {
-      conf.ton.backend = "https://adnl.website";
-    });
-    const { content_location, content_path, content_storage_type, res } =
-      await commonSetup({
-        name: "tonnet.eth",
-        type: "adnl",
-        contentHash:
-          "adnl://61bd855da6c07e8d1c807e880c2a9a6272011cfc2b34b2e9de32cd37ff6f4ae5",
-        additionalInfo: {},
-        options: populateDefaultOptions({}),
-      });
-
-    expect(res.statusCode).to.be.equal(200);
-    expect(content_location).to.be.equal(
-      "vq33bk5u3ah5di4qb7iqdbktjrheai47qvtjmxj3yzm2n77n5folewn.adnl.website",
-    );
-    expect(content_path).to.be.equal("/");
-    expect(content_storage_type).to.be.equal("adnl");
-  });
-
-  it("should preserve an explicit port for an ADNL contenthash when TON_TARGET has one", async () => {
-    harnessInput.configurationService.set((conf) => {
-      conf.ton.backend = "https://adnl.website:443";
-    });
-    const { content_location, content_path, content_storage_type, res } =
-      await commonSetup({
-        name: "tonnet.eth",
-        type: "adnl",
-        contentHash:
-          "adnl://61bd855da6c07e8d1c807e880c2a9a6272011cfc2b34b2e9de32cd37ff6f4ae5",
-        additionalInfo: {},
-        options: populateDefaultOptions({}),
-      });
-
-    expect(res.statusCode).to.be.equal(200);
-    expect(content_location).to.be.equal(
-      "vq33bk5u3ah5di4qb7iqdbktjrheai47qvtjmxj3yzm2n77n5folewn.adnl.website:443",
-    );
-    expect(content_path).to.be.equal("/");
-    expect(content_storage_type).to.be.equal("adnl");
   });
 });
 
@@ -1038,7 +1193,7 @@ describe("Caddy API Integration Tests", function () {
         var testCase = JSON.parse(JSON.stringify(originalTestCase));
         testCase.name = subdomain + "." + originalTestCase.name;
         if (originalTestCase.options.blacklisted === "throws") {
-          //if the service errors, we want to be unavailable
+          //a failing domains api must not block resolution (fail open)
           harnessInput.testDomainQuerySuperagentService.error = true;
         } else {
           harnessInput.testDomainQuerySuperagentService.setBlacklist(
@@ -1243,7 +1398,7 @@ describe("DoH GET API Integration Tests", function () {
         var testCase = { ...originalTestCase };
         testCase.name = subdomain + "." + originalTestCase.name;
         if (originalTestCase.options.blacklisted === "throws") {
-          //if the service errors, we want to be unavailable
+          //a failing domains api must not block resolution (fail open)
           harnessInput.testDomainQuerySuperagentService.error = true;
         } else {
           harnessInput.testDomainQuerySuperagentService.setBlacklist(
@@ -1323,7 +1478,13 @@ describe("DoH GET API Integration Tests", function () {
           ),
         );
         const prefix =
-          type === "arweave" ? `ar://` : `/${getDnslinkPrefixFromType(type)}/`;
+          type === "arweave"
+            ? `ar://`
+            : type === "adnl"
+              ? `adnl://`
+              : type === "ton-storage"
+                ? `ton-storage://`
+                : `/${getDnslinkPrefixFromType(type)}/`;
         const dnslink_string = `dnslink=${prefix}${contentHash?.substring(contentHash.indexOf("://") + 3)}`;
         expect(the_result.data).to.be.equal(dnslink_string);
         //if the default test configuration service was changed, this should be too
@@ -1401,9 +1562,34 @@ describe("DoH GET API Integration Tests", function () {
     );
     expect(reply.type).to.equal(16);
   });
+
+  it("should produce a ton-storage:// dnslink for a TON Storage bag contenthash", async () => {
+    const { _result } = await commonSetup({
+      name: "storage.tonnet.eth",
+      type: "ton-storage",
+      additionalInfo: {},
+      contentHash:
+        "ton-storage://ffeeddccbbaa00998877665544332211ffeeddccbbaa00998877665544332211",
+      options: populateDefaultOptions({
+        dohQueryType: "TXT",
+      }),
+    });
+    const result = JSON.parse(_result);
+    const reply = result.Answer[0];
+    expect(reply.name).to.equal("storage.tonnet.eth");
+    expect(reply.data).to.equal(
+      "dnslink=ton-storage://ffeeddccbbaa00998877665544332211ffeeddccbbaa00998877665544332211",
+    );
+    expect(reply.type).to.equal(16);
+  });
 });
 
-function getCodecFromType(type: "ipfs" | "ipns" | "arweave" | "swarm"): string {
+function getCodecFromType(
+  type: "ipfs" | "ipns" | "arweave" | "swarm" | "adnl" | "ton-storage",
+): string {
+  if (type === "adnl" || type === "ton-storage") {
+    return type;
+  }
   if (type === "ipfs") {
     return "ipfs-ns";
   } else if (type === "ipns") {

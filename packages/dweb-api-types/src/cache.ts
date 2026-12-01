@@ -1,5 +1,5 @@
-import { IRequestContext } from "./request-context.js";
-import { ZodType } from "zod";
+import type { IRequestContext } from "./request-context.js";
+import type { ZodType } from "zod";
 
 export interface ICacheService {
   memoize: <RT>(
@@ -18,7 +18,12 @@ export interface ICacheService {
 
 export interface INamedMemoryCache {
   getServiceName(): string;
-  put: <T>(request: IRequestContext, key: string, v: T, ttl?: number) => void;
+  put: <T>(
+    request: IRequestContext,
+    key: string,
+    v: T,
+    ttl?: number,
+  ) => Promise<void>;
   get: <T>(request: IRequestContext, key: string) => Promise<T | undefined>;
   getTtl: (
     request: IRequestContext,

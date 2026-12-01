@@ -1,14 +1,15 @@
 import { CID } from "multiformats";
 import { bases } from "multiformats/basics";
-import { INameServiceFactory } from "dweb-api-types/name-service";
-import { ICacheService } from "dweb-api-types/cache";
+import type { INameServiceFactory } from "dweb-api-types/name-service";
+import type { ICacheService } from "dweb-api-types/cache";
 import { peerIdFromString } from "@libp2p/peer-id";
 import * as z from "zod";
-import { IArweaveResolver } from "dweb-api-types/arweave";
-import { IKuboApiService } from "dweb-api-types/kubo-api";
-import { IRequestContext } from "dweb-api-types/request-context";
-import { ILoggerService } from "dweb-api-types/logger";
-import { IRecord, Record } from "dweb-api-types/ens-resolver";
+import type { IArweaveResolver } from "dweb-api-types/arweave";
+import type { IKuboApiService } from "dweb-api-types/kubo-api";
+import type { IRequestContext } from "dweb-api-types/request-context";
+import type { ILoggerService } from "dweb-api-types/logger";
+import type { IRecord} from "dweb-api-types/ens-resolver";
+import { Record } from "dweb-api-types/ens-resolver";
 
 export const calculateIpfsIpnsSubdomainRecord = (
   method: "ipfs-ns" | "ipns-ns",
@@ -31,14 +32,14 @@ export async function parseRecord(
 ): Promise<IRecord> {
   if (content.startsWith("ipfs://")) {
     const ipfsval = content.split("ipfs://")[1];
-    var base32Cid = formatCid(request, logger, ipfsval, hostname);
+    const base32Cid = formatCid(request, logger, ipfsval, hostname);
     if (!base32Cid) {
       return null;
     }
     return calculateIpfsIpnsSubdomainRecord("ipfs-ns", base32Cid, hostname);
   } else if (content.startsWith("ipns://")) {
     const ipnsval = content.split("ipns://")[1];
-    var base36PeerId = getPeerId(request, logger, ipnsval, hostname);
+    const base36PeerId = getPeerId(request, logger, ipnsval, hostname);
     if (!base36PeerId) {
       logger.error("not supported", {
         ...request,
@@ -67,11 +68,26 @@ export async function parseRecord(
       ensName: hostname,
     };
   } else if (content.startsWith("adnl://")) {
-    const cleanPath = content.split("adnl://")[1];
+    const address = content.slice("adnl://".length).split(/[/?#]/, 1)[0];
+    if (!/^[0-9a-fA-F]{64}$/.test(address)) {
+      return null;
+    }
     return {
       _tag: "Record",
       codec: "adnl",
-      DoHContentIdentifier: cleanPath,
+      DoHContentIdentifier: address.toLowerCase(),
+      ensName: hostname,
+    };
+  } else if (content.startsWith("ton-storage://")) {
+    // TON Storage BagID: same 32-byte hex payload as ADNL, distinct codec
+    const bagId = content.slice("ton-storage://".length).split(/[/?#]/, 1)[0];
+    if (!/^[0-9a-fA-F]{64}$/.test(bagId)) {
+      return null;
+    }
+    return {
+      _tag: "Record",
+      codec: "ton-storage",
+      DoHContentIdentifier: bagId.toLowerCase(),
       ensName: hostname,
     };
   } else {
@@ -96,9 +112,11 @@ function ipfsInternalPathRepresentationToCanonicalProtocolRepresentation(
 // A DNSLink value has to be a plain domain name. It ends up in the
 // X-Content-Location host (subdomain mode) or in X-Content-Path, so anything
 // else, like a port, a slash or userinfo, would let the record owner point
-// the proxy at a different host or path.
-const DNSLINK_DOMAIN =
-  /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$/i;
+// the proxy at a different host or path. LDH labels of 1-63 chars, at least
+// two labels, at most 253 chars, and the TLD must contain a letter (RFC 3696
+// section 2), which also rules out IPv4 literals.
+export const DNSLINK_DOMAIN =
+  /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?=[a-z0-9-]*[a-z])[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
 
 function dnslinkDomainOrNull(
   request: IRequestContext,
@@ -126,52 +144,22 @@ export function getPeerId(
   value: string,
   hostname: string,
 ) {
-  var peerId;
+  let peerId;
   try {
     peerId = peerIdFromString(value).toCID().toString();
-  } catch (err) {
-    if (
-      err instanceof RangeError &&
-      err.message.startsWith("Unable to decode multibase string")
-    ) {
-      logger.info(
-        "Unable to decode multibase string, probably using another ENS record for hostname",
-        {
-          ...request,
-          origin: "getPeerId",
-          context: {
-            value: value,
-            hostname: hostname,
-            error: err,
-          },
-        },
-      );
-      return dnslinkDomainOrNull(request, logger, value, hostname);
-    } else if (
-      err instanceof Error &&
-      err.message.startsWith("Non-base36 character")
-    ) {
-      logger.info(`Non-base36 character, probably using DNSLink`, {
-        ...request,
-        origin: "getPeerId",
-        context: {
-          value: value,
-          hostname: hostname,
-        },
-      });
-      return dnslinkDomainOrNull(request, logger, value, hostname);
-    } else {
-      logger.error("Error converting IPNS PeerID", {
-        ...request,
-        origin: "getPeerId",
-        context: {
-          value: value,
-          hostname: hostname,
-          error: err,
-        },
-      });
-      return null;
-    }
+  } catch {
+    // Not a peer id, for whatever reason: the only other thing we accept is
+    // a DNSLink domain. Deliberately not keyed on the error message, so a
+    // library change can't route a value around this check.
+    logger.info("IPNS value is not a peer id, trying DNSLink", {
+      ...request,
+      origin: "getPeerId",
+      context: {
+        value: value,
+        hostname: hostname,
+      },
+    });
+    return dnslinkDomainOrNull(request, logger, value, hostname);
   }
   try {
     const peerIdCid = formatCid(
@@ -218,7 +206,7 @@ function formatCid(
       }
       throw `Base prefix lookup failed ${prefix}`;
     } else {
-      var cid;
+      let cid;
       if (format === "peerId") {
         cid = CID.parse(value, base).toV1().toString(bases.base36);
       } else {
@@ -286,7 +274,7 @@ export class EnsResolverService implements IEnsResolverService {
         request,
         hostname,
       );
-      let contentHash = await nameService.getContentHash(request, hostname);
+      const contentHash = await nameService.getContentHash(request, hostname);
       this._logger.debug("contenthash", {
         ...request,
         origin: "resolveEns",
@@ -295,13 +283,15 @@ export class EnsResolverService implements IEnsResolverService {
         },
       });
 
-      if (!contentHash) {
+      if (!contentHash || contentHash._tag === "NoResolver") {
         return {
           record: {
             _tag: "ens-socials-redirect",
             ensName: hostname,
           },
-          resolverExists: false,
+          // null is "no contenthash": the name may still have a socials
+          // profile. Only NoResolver means there is nothing behind the name.
+          resolverExists: contentHash === null,
         };
       } else if (contentHash._tag === "DecodedDataUri") {
         return {
@@ -348,7 +338,16 @@ export class EnsResolverService implements IEnsResolverService {
             res: res,
           },
         });
-        let ret = await this._kuboApiService?.resolveIpnsName(request, res);
+        // Validate before Kubo sees it: an invalid value never leaves the
+        // process, and parseRecord below rejects it the same way.
+        const ret = getPeerId(
+          request,
+          this._logger,
+          res.split("ipns://")[1],
+          hostname,
+        )
+          ? await this._kuboApiService?.resolveIpnsName(request, res)
+          : null;
 
         if (ret) {
           res =

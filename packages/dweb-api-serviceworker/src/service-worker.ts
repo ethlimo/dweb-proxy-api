@@ -3,21 +3,38 @@ import {
   createBrowserConfig,
   createServiceWorker,
   resolveUrl,
+  // eslint-disable-next-line import/no-unresolved -- webpack resolves lib.js via alias
 } from "lib.js";
-import { createHeliaHTTP } from "@helia/http";
-import { VerifiedFetch, createVerifiedFetch } from "@helia/verified-fetch";
+import type { VerifiedFetch} from "@helia/verified-fetch";
+import { createVerifiedFetch } from "@helia/verified-fetch";
+
+// minimal shims: this package's tsconfig lib is DOM-only, without WebWorker types
+type ExtendableEventLike = { waitUntil: (promise: Promise<unknown>) => void };
+type ServiceWorkerGlobalLike = {
+  skipWaiting: () => Promise<void>;
+  clients: { claim: () => Promise<void> };
+};
+type SWRequest = Request & { duplex?: "half" };
+type SWFetchEvent = {
+  request: SWRequest;
+  respondWith: (response: Promise<Response>) => void;
+};
 
 self.addEventListener("install", (event) => {
-  (event as any).waitUntil((self as any).skipWaiting());
+  (event as ExtendableEventLike).waitUntil(
+    (self as unknown as ServiceWorkerGlobalLike).skipWaiting(),
+  );
 });
 
 self.addEventListener("activate", (event) => {
-  (event as any).waitUntil((self as any).clients.claim());
+  (event as ExtendableEventLike).waitUntil(
+    (self as unknown as ServiceWorkerGlobalLike).clients.claim(),
+  );
 });
 
-var verifiedFetch: null | VerifiedFetch = null;
+let verifiedFetch: null | VerifiedFetch = null;
 
-const innerEventHandler = async (event: any): Promise<Response> => {
+const innerEventHandler = async (event: SWFetchEvent): Promise<Response> => {
   const config = createBrowserConfig();
   const services = await createServiceWorker(config);
   const { logger } = services;
@@ -28,7 +45,9 @@ const innerEventHandler = async (event: any): Promise<Response> => {
     });
 
     //TODO: this needs to have configuration options
-    verifiedFetch = await createVerifiedFetch(await createHeliaHTTP(), {
+    //passing no init makes verified-fetch construct its own HeliaHTTP with
+    //the default trustless gateways and delegated routers
+    verifiedFetch = await createVerifiedFetch(undefined, {
       contentTypeParser,
     });
   }
@@ -92,11 +111,12 @@ const innerEventHandler = async (event: any): Promise<Response> => {
       },
     });
     console.log("Verified fetch", resolvedUrl.hostname);
-    var ret = await verifiedFetch(
+    let ret = await verifiedFetch(
       resolvedUrl.hostname,
       prepareFetchInit(event, false),
     );
-    var old_ret = ret;
+    let old_ret = ret;
+    let redirects = 0;
     do {
       old_ret = ret;
       if (ret.redirected) {
@@ -114,7 +134,7 @@ const innerEventHandler = async (event: any): Promise<Response> => {
           prepareFetchInit(event, false),
         );
       }
-    } while (old_ret !== ret);
+    } while (old_ret !== ret && ++redirects < 10);
 
     console.log(ret);
 
@@ -127,11 +147,16 @@ const innerEventHandler = async (event: any): Promise<Response> => {
   return totalityCheck;
 };
 
-self.addEventListener("fetch", (event: any) => {
-  event.respondWith(innerEventHandler(event));
+self.addEventListener("fetch", (event: SWFetchEvent) => {
+  event.respondWith(
+    innerEventHandler(event).catch((e: unknown) => {
+      console.error("service worker fetch handler failed", e);
+      return new Response(undefined, { status: 500 });
+    }),
+  );
 });
 function prepareFetchUrl(
-  event: any,
+  event: SWFetchEvent,
   url: URL,
   allowCredentials: boolean = true,
 ) {
@@ -143,7 +168,7 @@ function prepareFetchUrl(
   return newRequest;
 }
 
-function prepareFetchInit(event: any, allowCredentials: boolean) {
+function prepareFetchInit(event: { request: SWRequest }, allowCredentials: boolean) {
   return {
     method: event.request.method,
     headers: event.request.headers,

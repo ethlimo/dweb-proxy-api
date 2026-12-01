@@ -5,7 +5,7 @@ import HtmlInlineScriptPlugin from 'html-inline-script-webpack-plugin'
 import { createRequire } from 'node:module';
 import wp from 'webpack';
 import NodePolyfillPlugin from 'node-polyfill-webpack-plugin';
-const { DefinePlugin } = wp;
+const { DefinePlugin, NormalModuleReplacementPlugin } = wp;
 
 const require = createRequire(import.meta.url);
 
@@ -15,6 +15,11 @@ const __dirname = dirname(__filename);
 
 const createDefaultPlugins = () => {
   return [
+    // strip the node: scheme so NodePolyfillPlugin's fallbacks apply to
+    // node:stream etc. imports in the dependency tree
+    new NormalModuleReplacementPlugin(/^node:/, (resource) => {
+      resource.request = resource.request.replace(/^node:/, '');
+    }),
     new NodePolyfillPlugin(),
     new DefinePlugin({
       'process.env': {

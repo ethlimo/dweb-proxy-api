@@ -1,4 +1,4 @@
-import {
+import type {
   ILoggerService,
   ILoggerServiceContext,
 } from "dweb-api-types/logger";
@@ -17,7 +17,20 @@ export class JsonLoggerService implements ILoggerService {
       trace_id: context.trace_id,
       context: context.context || {},
     };
-    console.log(JSON.stringify(logEntry));
+    let line: string;
+    try {
+      line = JSON.stringify(logEntry);
+    } catch {
+      line = JSON.stringify({
+        timestamp: logEntry.timestamp,
+        level,
+        message,
+        origin: context.origin,
+        trace_id: context.trace_id,
+        context: "unserializable",
+      });
+    }
+    console.log(line);
   }
 
   error(message: string, context: ILoggerServiceContext): void {

@@ -46,11 +46,20 @@ const startKubo = async (handler: http.RequestListener) => {
   return (kubo.address() as AddressInfo).port;
 };
 
-const kuboService = (logger: RecordingLogger, port: number, timeoutMs = 2000) =>
+const kuboService = (
+  logger: RecordingLogger,
+  port: number,
+  timeoutMs = 2000,
+  // getDefaultServerConfiguration JSON-copies the configuration, so in
+  // production the url arrives as a string despite its URL type
+  asString = false,
+) =>
   new KuboApiService(logger, {
     getKuboConfiguration: () => ({
-      getKuboApiUrl: () =>
-        new URL(`http://kubo:${URL_PASSWORD}@127.0.0.1:${port}/`),
+      getKuboApiUrl: () => {
+        const url = new URL(`http://kubo:${URL_PASSWORD}@127.0.0.1:${port}/`);
+        return asString ? (url.toString() as unknown as URL) : url;
+      },
       getKuboAuth: () => AUTH,
       getKuboTimeoutMs: () => timeoutMs,
     }),
@@ -69,6 +78,20 @@ describe("KuboApiService logging", function () {
     kuboService(logger, port);
 
     expect(logger.text()).to.include(`127.0.0.1:${port}`);
+    expect(logger.text()).to.not.include(URL_PASSWORD);
+  });
+
+  it("logs the endpoint when the configuration holds it as a string", async function () {
+    const logger = new RecordingLogger();
+    const port = await startKubo((_req, res) => res.end());
+    kuboService(logger, port, 2000, true);
+
+    const startup = logger.entries.find(
+      (e) => e.message === "Kubo API URL is set",
+    );
+    expect(startup?.context).to.deep.equal({
+      url: `http://127.0.0.1:${port}/`,
+    });
     expect(logger.text()).to.not.include(URL_PASSWORD);
   });
 
@@ -96,6 +119,28 @@ describe("KuboApiService logging", function () {
     expect(logger.text()).to.not.include(URL_PASSWORD);
   });
 
+  it("logs at most 512 characters of an error page", async function () {
+    const logger = new RecordingLogger();
+    const page = `<html>${"x".repeat(10_000)}</html>`;
+    const port = await startKubo((_req, res) => {
+      res.writeHead(502, { "content-type": "text/html" });
+      res.end(page);
+    });
+
+    await kuboService(logger, port).resolveIpnsName(
+      { trace_id: "TEST_TRACE_ID" },
+      IPNS_NAME,
+    );
+
+    const failure = logger.entries.find(
+      (e) => e.message === "Failed to resolve IPNS name",
+    );
+    expect(failure?.context).to.deep.include({
+      status: 502,
+      message: page.slice(0, 512),
+    });
+  });
+
   it("doesn't log credentials when kubo doesn't answer in time", async function () {
     const logger = new RecordingLogger();
     const port = await startKubo(() => {});
@@ -108,5 +153,43 @@ describe("KuboApiService logging", function () {
     expect(result).to.equal(null);
     expect(logger.text()).to.not.include(AUTH);
     expect(logger.text()).to.not.include(URL_PASSWORD);
+  });
+});
+
+describe("KuboApiService logging of thrown errors", function () {
+  afterEach(function () {
+    kubo?.closeAllConnections();
+    kubo?.close();
+    kubo = null;
+  });
+
+  // superagent throws for a redirect without a Location header and attaches
+  // the response, which holds the request and its Authorization header
+  it("doesn't log the request when superagent throws with a response attached", async function () {
+    const logger = new RecordingLogger();
+    const port = await startKubo((_req, res) => {
+      res.writeHead(302);
+      res.end();
+    });
+
+    const result = await kuboService(logger, port).resolveIpnsName(
+      { trace_id: "TEST_TRACE_ID" },
+      IPNS_NAME,
+    );
+
+    expect(result).to.equal(null);
+    const failure = logger.entries.find(
+      (e) => e.message === "failed to statically resolve IPNS name",
+    );
+    expect(failure?.context).to.deep.include({
+      errorMessage: "No location header for redirect",
+    });
+    const text = logger.text();
+    expect(text).to.not.include("Authorization");
+    expect(text).to.not.include(AUTH);
+    expect(text).to.not.include(URL_PASSWORD);
+    expect(text).to.not.include(
+      Buffer.from(`kubo:${URL_PASSWORD}`).toString("base64"),
+    );
   });
 });

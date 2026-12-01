@@ -1,11 +1,11 @@
 import { decode, getCodec } from "@ensdomains/content-hash";
-import { ILoggerService } from "dweb-api-types/logger";
-import {
+import type { ILoggerService } from "dweb-api-types/logger";
+import type {
   DecodedCodecString,
   DecodedDataUri,
   DecodedDataUrl,
 } from "dweb-api-types/name-service";
-import { IRequestContext } from "dweb-api-types/request-context";
+import type { IRequestContext } from "dweb-api-types/request-context";
 import { getBytes } from "ethers";
 import { detectAndDecodeHook, tryDecodeDataUri } from "@ethlimo/ens-hooks";
 
@@ -71,8 +71,23 @@ export const getContentHashFallback = async (
     });
   }
 
-  const codec = fixCodecReturnValue(getCodec(res));
-  const content = decode(res);
+  let codec: string | undefined;
+  let content: string | null;
+  try {
+    codec = fixCodecReturnValue(getCodec(res));
+    content = decode(res);
+  } catch (e) {
+    logger.debug("failed to decode contenthash", {
+      ...request,
+      origin: serviceName,
+      context: {
+        name,
+        data: res,
+        error: e,
+      },
+    });
+    return null;
+  }
 
   if (!codec || !content) {
     logger.error("unsupported fallback decode operation", {

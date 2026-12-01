@@ -22,6 +22,10 @@
             "types": "./dist/cache.d.ts",
             "default": "./dist/cache.js"
         },
+        "./certificate-store": {
+            "types": "./dist/certificate-store.d.ts",
+            "default": "./dist/certificate-store.js"
+        },
         "./config": {
             "types": "./dist/config.d.ts",
             "default": "./dist/config.js"
