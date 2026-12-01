@@ -16,6 +16,7 @@ Say goodye to DNS hijacking, censorship, and hacks by running your own private g
 | ✅ IPFS & IPNS | Full IPFS gateway |
 | ✅ Swarm | Full Swarm gateway |
 | ✅ Arweave & ArNS | Full Arweave gateway |
+| ⚠️ TON Sites & TON Storage | Via a public TON gateway by default (see [TON Features](#ton-features)) |
 | ✅ ENS enabled DNS-over-HTTPS (DoH) resolver | Extend ENS resolution to other applications |
 | ✅ Origin isolation | Browser isolation enforced for all content |
 | ✅ Secure HTTP headers by default | Safely enable all browser features |
@@ -132,6 +133,23 @@ A Swarm light client [gateway](https://github.com/ethersphere/bee) is included w
 | ------- | ------------|
 | `https://{swarm_cid}.swarm.localhost` | Swarm hash |
 
+
+## TON Features
+
+TON Sites and TON Storage are **not** run locally. By default the gateway forwards them to the third-party public gateways `https://resistance.dog` (TON Sites) and `https://bag.resistance.dog` (TON Storage). **Privacy note:** the operators of those gateways see the TON content you request and your outbound IP address. Route the stack through a VPN or Tor, or use your own gateway, if that matters to you.
+
+The resolver returns the ENS name flattened into one subdomain label (dots become `-d`, hyphens become `-h`), so `forum.tonnet.eth` is requested from `forum-dtonnet.eth.resistance.dog`. The gateway must be able to map such ENS-style names to a TON Site. Plain `tonutils-proxy` or `rldp-http-proxy` cannot, because they only resolve `.ton` names and ADNL hashes.
+
+To use your own ENS-name-aware TON gateway, set these before starting the stack (or edit `docker-compose.yml`):
+
+| Variable | Default | Purpose |
+| -------- | ------- | ------- |
+| `TON_TARGET` | `https://resistance.dog` | Gateway root URL used by the resolver. Include a port only if needed, e.g. `http://adnl:8080`. |
+| `TON_GATEWAY_HOST` | `resistance.dog:443` | `host:port` the `*.adnl` and `*.adnl.localhost` sites proxy to. A `:443` port selects HTTPS, anything else HTTP. |
+| `TON_STORAGE_TARGET` | `https://bag.resistance.dog` | TON Storage (bag) gateway. |
+| `TON_ENABLED` | `true` | Set to `false` to disable TON resolution. |
+
+For a self-hosted gateway on the internal network, also uncomment the `tonutils-proxy` placeholder service in `docker-compose.yml` (replace its image with your ENS-aware gateway) and the `address=/adnl/172.20.0.60` line in `dns/dnsmasq.conf`.
 
 ## DNS-over-HTTPS
 
