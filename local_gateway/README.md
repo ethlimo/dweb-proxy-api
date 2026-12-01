@@ -145,7 +145,7 @@ To use your own ENS-name-aware TON gateway, set these before starting the stack 
 | Variable | Default | Purpose |
 | -------- | ------- | ------- |
 | `TON_TARGET` | `https://resistance.dog:443` | Gateway root URL used by the resolver. The explicit `:443` makes the local Caddy route it over HTTPS; a non-443 port is routed over HTTP, e.g. `http://adnl:8080`. |
-| `TON_GATEWAY_HOST` | `resistance.dog:443` | `host:port` the `*.adnl` and `*.adnl.localhost` sites proxy to. A `:443` port selects HTTPS, anything else HTTP. |
+| `TON_GATEWAY_HOST` | `resistance.dog:443` | `host:port` the `<name>.adnl` and `<name>.adnl.localhost` sites proxy to, where `<name>` is one label (`foo`) or a flattened ENS name (`forum-dtonnet.eth`). The upstream Host is `<name>.<host>`, e.g. `forum-dtonnet.eth.resistance.dog`, matching what the resolver returns. A `:443` port selects HTTPS, anything else HTTP. |
 | `TON_STORAGE_TARGET` | `https://bag.resistance.dog:443` | TON Storage (bag) gateway. |
 | `TON_ENABLED` | `true` | Set to `false` to disable TON resolution. |
 

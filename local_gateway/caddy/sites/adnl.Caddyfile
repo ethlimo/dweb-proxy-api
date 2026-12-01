@@ -1,5 +1,19 @@
-# Site block for local TON Sites (adnl) gateway
-*.adnl.localhost {
+# Local TON Sites (adnl) gateway.
+#
+# Accepts, for <name> = a single label (foo) or a flattened ENS name (forum-dtonnet.eth):
+#   <name>.adnl, <name>.adnl.localhost
+# Wildcards match one label each, so the one- and two-label forms need separate
+# addresses. A wildcard cert cannot cover two labels, so on_demand lets Caddy's
+# internal CA issue a cert per two-label host on first use.
+#
+# Captures use vars_regexp + {re.<name>.1}; a map with {re.1} is never substituted
+# and sends the literal placeholder as Host.
+#
+# Upstream Host is <name>.<TON_GATEWAY_HOST without port>, e.g. forum-dtonnet.eth.resistance.dog.
+# resistance.dog serves only <name>.resistance.dog (any other Host gets the default nginx page).
+# For a self-hosted gateway at adnl:8080 this gives <name>.adnl.
+
+(adnl-site) {
 	log {
 		level DEBUG
 		format console
@@ -7,17 +21,22 @@
 
 	bind 0.0.0.0
 	encode gzip zstd
-	tls internal
-	import default-headers
-
-	# Strip the .localhost suffix: forum-dtonnet.eth.adnl.localhost -> forum-dtonnet.eth.adnl
-	map {http.request.host} {adnlhost} {
-		~^(.+)\.localhost$ {re.1}
+	tls internal {
+		on_demand
 	}
+	import default-headers
 
 	route * {
 		vars gateway {$TON_GATEWAY_HOST}
-		vars adnlhost {adnlhost}
+
+		# Gateway hostname (TON_GATEWAY_HOST without the port).
+		@gw vars_regexp gw {http.vars.gateway} ^([^:]+)
+		vars @gw gatewayhost {re.gw.1}
+
+		# <name> from the request host (.adnl and .adnl.localhost suffixes removed).
+		@name vars_regexp name {http.request.host} ^(.+?)\.adnl(?:\.localhost)?$
+		vars @name adnlhost {re.name.1}.{http.vars.gatewayhost}
+
 		@https_upstream expression `{http.vars.gateway}.endsWith(":443")`
 
 		handle @https_upstream {
@@ -30,29 +49,6 @@
 	}
 }
 
-# Site block for local TON Sites (adnl) gateway without localhost suffix
-*.adnl {
-	log {
-		level DEBUG
-		format console
-	}
-
-	bind 0.0.0.0
-	encode gzip zstd
-	tls internal
-	import default-headers
-
-	route * {
-		vars gateway {$TON_GATEWAY_HOST}
-		vars adnlhost {http.request.host}
-		@https_upstream expression `{http.vars.gateway}.endsWith(":443")`
-
-		handle @https_upstream {
-			invoke adnl-gateway-https
-		}
-
-		handle {
-			invoke adnl-gateway-http
-		}
-	}
+*.adnl.localhost *.*.adnl.localhost *.adnl *.*.adnl {
+	import adnl-site
 }
