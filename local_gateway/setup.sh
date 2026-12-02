@@ -35,5 +35,8 @@ printf "Importing local CA certificate...\n"
 ./certificates/trust_ca.sh
 
 printf "Setup complete!\n\n"
-printf "Local dWeb gateway is now running at https://localhost\n"
+https_port="${HTTPS_PORT:-443}"
+port_suffix=""
+[ "${https_port}" != "443" ] && port_suffix=":${https_port}"
+printf "Local dWeb gateway is now running. Try https://ens.eth.localhost%s\n" "${port_suffix}"
 printf "\nTo stop the local dWeb gateway, run:\n %s down\n\n" "${COMPOSE_CMD}"

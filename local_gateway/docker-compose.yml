@@ -60,7 +60,8 @@ services:
     image: ghcr.io/ethlimo/dweb-proxy-api:main@sha256:f35bc1b2c777980dc5e5f34a8e1093f01dc9711ddb9ee68ef5f8a0e5e12d9cfe
     pull_policy: missing
     build:
-      context: .
+      context: ..
+      dockerfile: Dockerfile
     environment:
       # Main resolver API listen port
       - LISTEN_PORT=8888
@@ -96,14 +97,14 @@ services:
       #- ASK_ENABLED=${ASK_ENABLED:-true}
       #- ASK_LISTEN_PORT=${ASK_LISTEN_PORT:-9090}
       # Enable DNS-over-HTTPS API
-      - DNSQUERY_ENABLED=${DNS_QUERY_ENABLED:-true}
+      - DNSQUERY_ENABLED=${DNSQUERY_ENABLED:-true}
       - DNSQUERY_LISTEN_PORT=${DNSQUERY_LISTEN_PORT:-11000}
       # Gnosis Chain RPC endpoint
       - GNO_RPC_ENDPOINT=${GNO_RPC_ENDPOINT:-https://rpc.gnosischain.com}
-      # Default: {"eth.localhost": "eth", "gno.localhost": "gno"} - must be a base64-encoded JSON object
+      # Default: {"eth.localhost": "eth", "gno.localhost": "gno"} - plain JSON or a base64-encoded JSON object
       - LIMO_HOSTNAME_SUBSTITUTION_CONFIG=${LIMO_HOSTNAME_SUBSTITUTION_CONFIG:-eyJldGgubG9jYWxob3N0IjogImV0aCIsICJnbm8ubG9jYWxob3N0IjogImdubyJ9}
       - LOG_LEVEL=${LOG_LEVEL:-debug}
-      # Enable DataURL API for on-chain content retreival (see docs for more information)
+      # Enable DataURL API for on-chain content retrieval (see docs for more information)
       - DATAURL_ENABLED=${DATAURL_ENABLED:-true}
       - DATAURL_ENDPOINT=http://dweb-proxy-api:12500
       - DATAURL_PORT=12500
