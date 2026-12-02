@@ -276,9 +276,3 @@ For example, to modify or add custom headers for a specific site, edit `./caddy/
 ```
 
 Save the file and then restart the gateway stack.
-
-## Known issues
-
-- **Single-label wildcard certificates.** Hosts without `.localhost` (for example `vitalik.eth`) present a `*.<tld>` certificate (`*.eth`, `*.adnl`, `*.gno`, ...) that strict TLS clients (curl built with GnuTLS, Python) refuse. Use the `.localhost` forms (`vitalik.eth.localhost`).
-- **Caddy log error `pki.ca.local ... tee`.** Caddy cannot install its root CA into the system trust store inside the read-only container. This error in the ingress log is benign; `setup.sh` imports the CA on the host instead.
-- **`trust_ca.sh` needs p11-kit.** `certificates/trust_ca.sh` uses `trust anchor` (p11-kit), which is missing on some distributions. On Debian/Ubuntu, copy `data/caddy/pki/authorities/local/root.crt` to `/usr/local/share/ca-certificates/` (with a `.crt` extension) and run `sudo update-ca-certificates` instead.
