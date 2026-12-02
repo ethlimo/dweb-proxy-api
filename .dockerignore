@@ -1,0 +1,6 @@
+.git
+.agents
+node_modules
+**/node_modules
+**/dist
+local_gateway/data
