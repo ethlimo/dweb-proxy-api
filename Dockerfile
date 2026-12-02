@@ -34,7 +34,7 @@ COPY --from=build /etc/passwd.scratch /etc/passwd
 
 USER dwebapi
 
-EXPOSE 8080 9090 11000 12500
+EXPOSE 8888 9090 11000 12500
 
 # Node options to use openssl CA certificates
 ENV NODE_OPTIONS="--import=extensionless/register --use-openssl-ca"
