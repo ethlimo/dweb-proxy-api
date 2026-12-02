@@ -57,7 +57,7 @@ services:
   # https://github.com/ethlimo/dweb-proxy-api
   dweb-proxy-api:
     # https://github.com/ethlimo/dweb-proxy-api/pkgs/container/dweb-proxy-api
-    image: ghcr.io/ethlimo/dweb-proxy-api:main@sha256:f35bc1b2c777980dc5e5f34a8e1093f01dc9711ddb9ee68ef5f8a0e5e12d9cfe
+    image: ghcr.io/ethlimo/dweb-proxy-api:main@sha256:96de889e230fdb6a6aa2c7f78287990dec1902064b76e862b1ec89fdc086866d
     pull_policy: missing
     build:
       context: ..
