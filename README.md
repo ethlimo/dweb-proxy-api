@@ -152,8 +152,6 @@ podman run --net=host docker.io/library/redis
 
 3. Start the ENS dWeb Proxy API
 
-Note: `bin/build.sh` and `bin/runDev.sh` install `@aikidosec/safe-chain` globally and run `safe-chain setup`, which edits your shell rc file. To avoid that, build with `npm ci --ignore-scripts && npm run build -w <package>` (see `bin/build.sh`). `runDev.sh` also enables IPFS subdomain support, `/ask` and DoH, which differ from the defaults above.
-
 ```
 ./bin/build.sh
 
@@ -163,7 +161,7 @@ npm run test
 ./bin/runDev.sh
 ```
 
-4. Make a request (example output; the content of `ens.eth` changes over time)
+4. Make a request
 
 ```shell
 $ curl http://localhost:8888 -H 'Host: ens.eth' -sD - -o /dev/null
@@ -184,7 +182,7 @@ podman run --net=host docker.io/library/redis
 buildah bud -t dweb-api-proxy .
 
 # Make sure to pass the necessary environment variables with "-e" flags
-podman run --rm -it --net=host -e "ETH_RPC_ENDPOINT=${ETH_RPC_ENDPOINT}" -e "REDIS_URL=redis://127.0.0.1:6379" dweb-api-proxy
+podman run --rm -it --net=host -e "ETH_RPC_ENDPOINT=${ETH_RPC_ENDPOINT}" dweb-api-proxy
 ```
 
 (Note you can also use `docker` instead of `buildah`)
@@ -194,8 +192,6 @@ podman run --rm -it --net=host -e "ETH_RPC_ENDPOINT=${ETH_RPC_ENDPOINT}" -e "RED
 Please see the [local gateway README](./local_gateway/README.md) for instructions on how to run your own fully local ENS/dWeb gateway instance.
 
 ## Releasing
-
-This repo is a release mirror of the upstream `dweb-api` repo. Do not edit synced files under `packages/` by hand; `./update-release.sh` overwrites them. Source comments reference `notes/` files (and `gcp_cloudrun.tf`) that live only in the upstream `dweb-api` repo.
 
 ```
 ./update-release.sh                         # dry run (default): lists what would change
