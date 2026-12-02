@@ -2,11 +2,11 @@
 
 ## Overview
 
-We've heard your feedback loud and clear! Now you can run a **complete** lightweight ENS gateway stack locally on your machine or even provide it as a service to your home or work network(s). This solution allows you to natively resolve ENS domains and dWebsite content without the need for third-party gateways.
+We've heard your feedback loud and clear! Now you can run a **complete** lightweight ENS gateway stack locally on your machine or even provide it as a service to your home or work network(s). This solution allows you to natively resolve ENS domains and dWebsite content without the need for third-party gateways for ENS, IPFS, Swarm and Arweave (TON uses a third-party gateway by default, see [TON Features](#ton-features)).
 
 This local stack has full feature parity with the public eth.limo service with the added benefits of trustless protocol interaction and complete customization. 
 
-Say goodye to DNS hijacking, censorship, and hacks by running your own private gateway that puts you in full control. Choose your own RPC provider or use a VPN/Tor for additional privacy. Each storage protocol uses its own light client for content verification, ensuring the integrity of the data you retrieve.
+Say goodbye to DNS hijacking, censorship, and hacks by running your own private gateway that puts you in full control. Choose your own RPC provider or use a VPN/Tor for additional privacy. Each storage protocol uses its own light client for content verification, ensuring the integrity of the data you retrieve.
 
 ### Features
 
@@ -23,7 +23,7 @@ Say goodye to DNS hijacking, censorship, and hacks by running your own private g
 | ✅ Per-site configuration | Configure settings on a per-site basis |
 | ✅ Private | You control the network configuration. Leverage a VPN or Tor for additional privacy. |
 | ✅ Full control | Customize every aspect of the gateway to suit your needs |
-| ✅ Decentralized | Interact directly with protocols. No middlemen or third parties  |
+| ✅ Decentralized | Decentralized for ENS, IPFS, Swarm and Arweave. TON uses a third-party gateway by default (see [TON Features](#ton-features)). |
 | ✅ OS-level integration | Break out of the browser. All of your applications can now natively resolve ENS & dWeb content over HTTP |
 
 ### Why isn't this a browser or browser extension?
@@ -62,6 +62,29 @@ The setup script will deploy the gateway stack via one of the above container ru
 
 After running `setup.sh`, Caddy server (HTTP ingress) will automatically create a `./data` bind-mount directory for persistent certificate storage. If this directory is regenerated or removed, you will need to re-run the `setup.sh` script in order to reinstall the CA certificate. 
 
+### Ports
+
+The ingress listens on ports 80 and 443. If those are taken, or you run rootless (podman cannot bind 443 by default), set `HTTP_PORT` and `HTTPS_PORT` (for example `HTTPS_PORT=8443`) before starting the stack, and add the port to URLs: `https://ens.eth.localhost:8443`. `setup.sh` prints the URL with the port you set.
+
+### Running a local build
+
+`docker-compose.yml` runs the published image `ghcr.io/ethlimo/dweb-proxy-api`, pinned by digest. The service also has a `build:` section that builds this repository (context `..`, `Dockerfile`). To run your own build instead of the pinned image:
+
+Create a `docker-compose.override.yml` next to `docker-compose.yml` (compose merges it automatically) so the service uses a local tag instead of the pinned digest, then build and start:
+
+```yaml
+services:
+  dweb-proxy-api:
+    image: dweb-proxy-api:local
+```
+
+```bash
+docker compose build dweb-proxy-api    # or: podman compose build dweb-proxy-api
+docker compose up -d                   # or: podman compose up -d
+```
+
+Delete the override file to go back to the published image.
+
 ### Stopping the gateway
 
 ```bash
@@ -94,6 +117,8 @@ podman ps
 
 Once the gateway has been started and the CA certificate added to your system's trust store, you can access any ENS domain via `*.eth.localhost`. For example, to resolve `ens.eth` or `app.ens.eth` simply navigate to `https://ens.eth.localhost` or `https://app.ens.eth.localhost` in your browser.
 
+Gnosis (GNS) names work the same way via `*.gno.localhost`.
+
 Note - the `.localhost` TLD is a local namespace supported by _most_ operating systems for wildcard DNS resolution. This query never leaves your local machine.
 
 One of the added benefits of running a local gateway is the ability to extend ENS/dWeb resolution to other applications on your system. For instance, the `curl` command (or any other HTTP client) can also fetch content:
@@ -118,7 +143,7 @@ You can fetch IPFS content using either the CID, IPNS record or an ENS domain th
 
 ## Arweave Features
 
-An Arweave light client [gateway](https://github.com/vilenarios/wayfinder-router) is included with support for both Arweave txs and ArNS records:
+An Arweave light client [gateway](https://github.com/ar-io/wayfinder-router) is included with support for both Arweave txs and ArNS records:
 
 | Example | Description |
 | ------- | ------------|
@@ -149,13 +174,15 @@ To use your own ENS-name-aware TON gateway, set these before starting the stack 
 | `TON_STORAGE_TARGET` | `https://bag.resistance.dog:443` | TON Storage (bag) gateway. |
 | `TON_ENABLED` | `true` | Set to `false` to disable TON resolution. |
 
-For a self-hosted gateway on the internal network, also uncomment the `tonutils-proxy` placeholder service in `docker-compose.yml` (replace its image with your ENS-aware gateway) and the `address=/adnl/172.20.0.60` line in `dns/dnsmasq.conf`.
+For a self-hosted gateway on the internal network, also uncomment the `tonutils-proxy` placeholder service in `docker-compose.yml` (replace its image with your ENS-aware gateway) and the `address=/adnl/172.20.0.60` line in `dns/dnsmasq.conf`, and set `TON_TARGET=http://adnl:8080` and `TON_GATEWAY_HOST=tonutils-proxy:8080`.
+
+Use the `.adnl.localhost` forms from a browser or curl. `<name>.adnl` (without `.localhost`) only resolves for clients whose resolver maps `.adnl` to the ingress; the `address=/adnl/...` line in `dns/dnsmasq.conf` is commented out by default.
 
 ## DNS-over-HTTPS
 
 Similar to the official eth.limo DoH resolver, this local implementation allows you to extend native ENS resolution to any application that supports DNS-over-HTTPS. 
 
-Additionally, this DoH endpoint makes for a great "lookup" tool for ENS domains, quickly returning the deocded content hash record.
+Additionally, this DoH endpoint makes for a great "lookup" tool for ENS domains, quickly returning the decoded content hash record.
 
 Example DoH query using `curl`:
 
@@ -180,7 +207,7 @@ resolves **and** serves content rather than deferring to the reverse proxy. Cons
 |----------|---------|-------------|
 | `DATAURL_ENABLED` | `"false"` | Set to `"true"` to enable |
 | `DATAURL_PORT` | `12500` | TCP port to bind on |
-| `DATAURL_ENDPOINT` | (unset) | URL of the EIP-8121 hook execution endpoint. Required if `DATAURL_ENABLED=true`. |
+| `DATAURL_ENDPOINT` | (unset) | Public base URL of the Data URL server (`DATAURL_PORT`), e.g. `http://dweb-proxy-api:12500`. The proxy returns it as `X-Content-Location` so the reverse proxy forwards to it. Without it, EIP-8121 data URI records are not served. |
 
 ### Request Format
 
@@ -191,7 +218,7 @@ resolves **and** serves content rather than deferring to the reverse proxy. Cons
 
 ### Troubleshooting
 
-- **500 errors** — Check `DATAURL_ENDPOINT` is set and reachable.
+- **500 errors** — Check `DATAURL_ENDPOINT` is set to the Data URL server's address and reachable from the reverse proxy, and that the configured ETH RPC works (the hook call runs in the Data URL server).
 - **Unexpected responses** — Verify the on-chain hook contract is correctly
   registered for the ENS name.
 
@@ -221,15 +248,17 @@ While local resolution offers substantial privacy improvements over public optio
 
    For maximum privacy we strongly recommend running your own full Ethereum/Gnosis node or using a trusted RPC provider that respects user privacy. 
 
-3. **Malicious content**: 
+3. **TON content**: By default TON content is fetched from the third-party gateways `resistance.dog` and `bag.resistance.dog`, which see the names you request and your IP address. See [TON Features](#ton-features).
 
-   As with any type of web content you should exercise extreme caution when visiting any site that you're unfamilar with (even then please be smart). This is especially true for anything that asks you to connect a wallet. Never share your private keys or seed phrases with any site, ever, under any circumstances.
+4. **Malicious content**: 
+
+   As with any type of web content you should exercise extreme caution when visiting any site that you're unfamiliar with (even then please be smart). This is especially true for anything that asks you to connect a wallet. Never share your private keys or seed phrases with any site, ever, under any circumstances.
 
 ## Customization & Configuration
 
 The HTTP ingress leverages Caddy Server, which offers a simple and powerful configuration format. All Caddy configurations live in `./caddy` and can be modified to suit your needs. Probably the most common modification would be to add custom headers or modify existing ones for a given site. 
 
-For example, to modify or add custom headers for a specific site, edit `./caddy/snippets/headers.Caddyfile`:
+For example, to modify or add custom headers for a specific site, edit `./caddy/snippets/headers.Caddyfile` and uncomment the `@WasmHeaders` block (it is commented out by default), adjusting the host match:
 
 ```
 	# Site-specific headers can be added here if needed
@@ -247,3 +276,9 @@ For example, to modify or add custom headers for a specific site, edit `./caddy/
 ```
 
 Save the file and then restart the gateway stack.
+
+## Known issues
+
+- **Single-label wildcard certificates.** Hosts without `.localhost` (for example `vitalik.eth`) present a `*.<tld>` certificate (`*.eth`, `*.adnl`, `*.gno`, ...) that strict TLS clients (curl built with GnuTLS, Python) refuse. Use the `.localhost` forms (`vitalik.eth.localhost`).
+- **Caddy log error `pki.ca.local ... tee`.** Caddy cannot install its root CA into the system trust store inside the read-only container. This error in the ingress log is benign; `setup.sh` imports the CA on the host instead.
+- **`trust_ca.sh` needs p11-kit.** `certificates/trust_ca.sh` uses `trust anchor` (p11-kit), which is missing on some distributions. On Debian/Ubuntu, copy `data/caddy/pki/authorities/local/root.crt` to `/usr/local/share/ca-certificates/` (with a `.crt` extension) and run `sudo update-ca-certificates` instead.

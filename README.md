@@ -33,7 +33,7 @@ __Gateway request flow__
 | `IPFS_TARGET` | `http://localhost:8080` | FQDN of IPFS gateway backend to use for requests. |
 | `REDIS_URL`     | `"redis://127.0.0.1:6379"` | Redis server endpoint. |
 | `CACHE_TTL`     | `"300"`      |   TTL to persist resolved records |
-| `ROUTER_ENABLED` | `"true"` | Set to `"false"` to turn off the proxy listener on `LISTEN_PORT`. |
+| `ROUTER_ENABLED` | `"true"` | Set to `"false"` to not start the proxy (`LISTEN_PORT`), DoH (`DNSQUERY_*`) and `/ask` (`ASK_*`) listeners. Only the Data URL server (`DATAURL_ENABLED`) can still run. |
 | `ENS_SOCIALS_ENDPOINT_ENABLED` | `"false"` | When `"true"`, names that have a resolver but no contenthash are redirected to a socials profile page, and `/ask` allows certificates for them. |
 | `LOG_TIMESTAMP` | `"false"` | Set to `"true"` to add a `timestamp` field to every JSON log line. |
 | `ETH_RPC_ENDPOINT` | `"http://192.168.1.7:8845"` | Primary RPC provider FQDN for ENS resolution. A name without a resolver is a normal "not found" result (and `/ask` answers `404` for it), not an error. RPC errors are still errors and are not cached as missing names. |
@@ -53,7 +53,7 @@ __Gateway request flow__
 | `DOMAINSAPI_BLACKLIST_MAX_LABELS` | `9` | Names with more labels than this are refused before the domains API is queried. The domains API is asked once per label checked. |
 | `DOMAINSAPI_BLACKLIST_RECURSION` | `"true"` | Check parent names too (`a.b.eth`, `b.eth`, `eth`), so a blacklist entry on a parent also blocks its subdomains. Set to `"false"` to check only the requested name. |
 | `LOG_LEVEL` | `"info"` | Set the logging level. |
-| `LIMO_HOSTNAME_SUBSTITUTION_CONFIG` | `{ "eth.limo": "eth", "eth.local": "eth", "gno.limo": "gno", "gno.local": "gno" }` | The domains and services corresponding to each domain name for gateway operations. When set via an environment variable, this must be a base64 encoded JSON object. |
+| `LIMO_HOSTNAME_SUBSTITUTION_CONFIG` | `{ "eth.limo": "eth", "eth.local": "eth", "gno.limo": "gno", "gno.local": "gno" }` | The domains and services corresponding to each domain name for gateway operations. When set via an environment variable, this must be plain JSON or a base64-encoded JSON object. |
 | `DNSQUERY_ENABLED` | `"true"` | Enable DNS over HTTPS (DoH) listener. |
 | `DNSQUERY_LISTEN_PORT` | `"11000"` | Listener port for DoH. |
 | `SW_BUNDLE_PUBLIC_URL` | `""` | Optional value if using service workers instead of the API. Set this to the parent wildcard domain you will be serving traffic from, i.e. setting this value to `eth.example.com` would support `ens.eth.example.com`, etc.  |
@@ -67,7 +67,7 @@ __Gateway request flow__
 | `CLUSTER_CATASTROPHIC_WINDOW_MS` | `30000` | Rolling time window used by the catastrophic-restart detector. |
 | `DATAURL_ENABLED` | `"false"` | Enable [EIP-8121](https://eips.ethereum.org/EIPS/eip-8121) with [ENSIP-TBD](https://github.com/nxt3d/ENSIP-ideas/blob/main/ENSIPS/ensip-TBD-2.md) [hook](https://github.com/ethlimo/ens-hooks) support |
 | `DATAURL_PORT` | `12500` | TCP port to bind on |
-| `DATAURL_ENDPOINT` | (unset) | URL of the [EIP-8121](https://eips.ethereum.org/EIPS/eip-8121) hook execution endpoint. Required if `DATAURL_ENABLED=true`. |
+| `DATAURL_ENDPOINT` | (unset) | Public base URL of the Data URL server (`DATAURL_PORT`), e.g. `http://dweb-proxy-api:12500`. The proxy returns it as `X-Content-Location` so the reverse proxy forwards to it. Without it, [EIP-8121](https://eips.ethereum.org/EIPS/eip-8121) data URI records are not served. |
 | `METRICS_LISTEN_PORT` | (unset) | Port for a Prometheus `/metrics` endpoint. Disabled when unset. See [Metrics](#metrics). |
 | `CLIENT_RATE_LIMIT` | `0` | Maximum requests per client IP per `CLIENT_RATE_PERIOD` on the proxy and DoH listeners. Over the limit, clients get a `429` with a `Retry-After` header. `0` disables the limit. Counters are kept in Redis under a keyed hash of the client address (IPv6 clients are counted per /64). If Redis is unavailable, requests are let through. |
 | `CLIENT_RATE_PERIOD` | `60` | Rate limit window in **seconds**. |
@@ -106,7 +106,7 @@ These apply to the optional `ASK_ENABLED` listener. Everything below except `ASK
 
 With `METRICS_LISTEN_PORT` set, the service exposes Prometheus metrics on `http://<host>:<port>/metrics`. In cluster mode the endpoint runs in the primary process and merges the metrics of all workers. Don't expose this port publicly.
 
-Metrics are served with `@prometheus-io/client`. The metric names below are unchanged.
+Metrics are served with `@prometheus-io/client`.
 
 Besides the default Node.js process metrics (CPU, memory, event loop lag, ...) it exports:
 
@@ -152,6 +152,8 @@ podman run --net=host docker.io/library/redis
 
 3. Start the ENS dWeb Proxy API
 
+Note: `bin/build.sh` and `bin/runDev.sh` install `@aikidosec/safe-chain` globally and run `safe-chain setup`, which edits your shell rc file. To avoid that, build with `npm ci --ignore-scripts && npm run build -w <package>` (see `bin/build.sh`). `runDev.sh` also enables IPFS subdomain support, `/ask` and DoH, which differ from the defaults above.
+
 ```
 ./bin/build.sh
 
@@ -161,7 +163,7 @@ npm run test
 ./bin/runDev.sh
 ```
 
-4. Make a request
+4. Make a request (example output; the content of `ens.eth` changes over time)
 
 ```shell
 $ curl http://localhost:8888 -H 'Host: ens.eth' -sD - -o /dev/null
@@ -182,7 +184,7 @@ podman run --net=host docker.io/library/redis
 buildah bud -t dweb-api-proxy .
 
 # Make sure to pass the necessary environment variables with "-e" flags
-podman run --rm -it --net=host -e "ETH_RPC_ENDPOINT=${ETH_RPC_ENDPOINT}" dweb-api-proxy
+podman run --rm -it --net=host -e "ETH_RPC_ENDPOINT=${ETH_RPC_ENDPOINT}" -e "REDIS_URL=redis://127.0.0.1:6379" dweb-api-proxy
 ```
 
 (Note you can also use `docker` instead of `buildah`)
@@ -190,6 +192,23 @@ podman run --rm -it --net=host -e "ETH_RPC_ENDPOINT=${ETH_RPC_ENDPOINT}" dweb-ap
 ### Running a local gateway
 
 Please see the [local gateway README](./local_gateway/README.md) for instructions on how to run your own fully local ENS/dWeb gateway instance.
+
+## Releasing
+
+This repo is a release mirror of the upstream `dweb-api` repo. Do not edit synced files under `packages/` by hand; `./update-release.sh` overwrites them. Source comments reference `notes/` files (and `gcp_cloudrun.tf`) that live only in the upstream `dweb-api` repo.
+
+```
+./update-release.sh                         # dry run (default): lists what would change
+./update-release.sh --apply                 # write the changes into this repo
+./update-release.sh --apply --commit        # also commit the synced paths
+./update-release.sh --apply --commit --tag vX.Y.Z   # also create a local tag (never pushed)
+```
+
+Other flags: `--src PATH` (upstream checkout, default `$DWEB_API_DIR` or `../dweb-api`), `--verify` (with `--apply`: `npm ci --ignore-scripts`, build and test before committing; a failure commits nothing), `--fetch` (run `git fetch origin` upstream first) and `--force` (skip the safety checks: clean tree, branch, not behind `origin/main`). Run `./update-release.sh --help` for details.
+
+`--commit` creates the sync-point commit `chore: sync dweb-api to <sha> (<tag>)`. The `Dockerfile` is not synced and is managed manually in this repo.
+
+The `build_image.yml` workflow publishes `ghcr.io/<repository>` (multi-arch, amd64 and arm64) on pushes to `main` that touch the `Dockerfile` or `packages/` (except the service worker package), and on `v*` tags (semver image tags).
 
 ## Service Workers
 
