@@ -238,6 +238,22 @@ export class SharedServer {
       });
       res.end();
       return;
+    } else if (content._tag === "WebsiteRecord") {
+      this._logger.debug("website record", {
+        ...request,
+        origin: "requestHandler",
+        context: {
+          host: req.get("host"),
+          url: content.url,
+        },
+      });
+      // Temporary: browsers keep a 308, and the owner can change the record or
+      // set a contenthash at any time.
+      res.writeHead(302, {
+        Location: content.url,
+      });
+      res.end();
+      return;
     } else if (content._tag === "DataUrlRecord") {
       const dataUrlConfig = this._configurationService
         .getDataUrlConfig()

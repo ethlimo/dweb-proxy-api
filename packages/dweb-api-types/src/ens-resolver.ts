@@ -55,6 +55,11 @@ export const Record = z
       _tag: z.literal("DataUriRecord"),
       uri: z.string(),
     }),
+    // No contenthash, but a "url" text record: the website of the name
+    z.object({
+      _tag: z.literal("WebsiteRecord"),
+      url: z.string(),
+    }),
     z.object({
       _tag: z.literal("ens-socials-redirect"),
       ensName: z.string(),

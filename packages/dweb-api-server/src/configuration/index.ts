@@ -3,6 +3,7 @@ import type {
   IConfigHostnameSubstitution,
   IConfigurationArweave,
   IConfigurationEnsSocials,
+  IConfigurationEnsWebsiteRedirect,
   IConfigurationEthereum,
   IConfigurationEthereumFailover,
   IConfigurationGnosis,
@@ -338,6 +339,8 @@ const configuration = {
     },
     socialsEndpointEnabled:
       process.env.ENS_SOCIALS_ENDPOINT_ENABLED === "true" ? true : false,
+    websiteRedirectEnabled:
+      process.env.ENS_WEBSITE_REDIRECT_ENABLED === "true" ? true : false,
   },
   domainsapi: {
     ttl: 60,
@@ -477,6 +480,10 @@ export class TestConfigurationService implements ServerConfiguration {
 
   getConfigEnsSocialsEndpoint = () => {
     return this.getServerConfiguration().getConfigEnsSocialsEndpoint();
+  };
+
+  getConfigEnsWebsiteRedirect = () => {
+    return this.getServerConfiguration().getConfigEnsWebsiteRedirect();
   };
 
   getConfigEthereumBackend = () => {
@@ -671,6 +678,20 @@ export const configurationToIConfigurationEnsSocials = (config: {
         getEnsSocialsEndpoint:
           (config.ens.socialsEndpointEnabled && config.ens.socialsEndpoint) ||
           null,
+      };
+    },
+  };
+};
+
+export const configurationToIConfigurationEnsWebsiteRedirect = (config: {
+  ens: {
+    websiteRedirectEnabled: boolean;
+  };
+}): IConfigurationEnsWebsiteRedirect => {
+  return {
+    getConfigEnsWebsiteRedirect: () => {
+      return {
+        getEnabled: () => config.ens.websiteRedirectEnabled,
       };
     },
   };
@@ -1126,6 +1147,7 @@ export type ServerConfiguration = IConfigurationServerRouter &
   IConfigurationServerDnsquery &
   IConfigurationServerAsk &
   IConfigurationEnsSocials &
+  IConfigurationEnsWebsiteRedirect &
   IConfigurationIpfs &
   IConfigurationArweave &
   IConfigurationSwarm &
@@ -1159,6 +1181,7 @@ export const configurationToServerConfiguration = (
     ...configurationToIConfigHostnameSubstitution(config),
     ...configurationToIConfigurationArweave(config),
     ...configurationToIConfigurationEnsSocials(config),
+    ...configurationToIConfigurationEnsWebsiteRedirect(config),
     ...configurationToIConfigurationEthereum(config),
     ...configurationToIConfigurationEthereumFailover(config),
     ...configurationToIConfigurationGnosis(config),

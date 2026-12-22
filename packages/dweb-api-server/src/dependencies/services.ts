@@ -310,6 +310,7 @@ export const createApplicationConfigurationBindingsManager = async () => {
         await arweaveResolver.getBinding(env),
         await kuboApi.getBinding(env),
         await nameServiceFactory.getBinding(env),
+        await configuration.getBinding(env),
       ),
     [EnvironmentConfiguration.Development]: async (env) =>
       new EnsResolverService(
@@ -318,6 +319,7 @@ export const createApplicationConfigurationBindingsManager = async () => {
         await arweaveResolver.getBinding(env),
         await kuboApi.getBinding(env),
         await nameServiceFactory.getBinding(env),
+        await configuration.getBinding(env),
       ),
   });
 

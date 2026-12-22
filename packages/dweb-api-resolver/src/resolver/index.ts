@@ -8,6 +8,7 @@ import type { IArweaveResolver } from "dweb-api-types/arweave";
 import type { IKuboApiService } from "dweb-api-types/kubo-api";
 import type { IRequestContext } from "dweb-api-types/request-context";
 import type { ILoggerService } from "dweb-api-types/logger";
+import type { IConfigurationEnsWebsiteRedirect } from "dweb-api-types/config";
 import type { IRecord} from "dweb-api-types/ens-resolver";
 import { Record } from "dweb-api-types/ens-resolver";
 
@@ -117,6 +118,28 @@ function ipfsInternalPathRepresentationToCanonicalProtocolRepresentation(
 // section 2), which also rules out IPv4 literals.
 export const DNSLINK_DOMAIN =
   /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?=[a-z0-9-]*[a-z])[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
+
+// A "url" text record is free text written by the name's owner and ends up in a
+// Location header. Only a plain https address on a public domain is accepted:
+// no other scheme, userinfo, port or IP address. An address of this same name
+// (e.g. name.eth -> https://name.eth.limo) would redirect to itself.
+export function websiteUrlOrNull(value: string, ensName: string) {
+  try {
+    const url = new URL(value.trim());
+    const self = new URL(`https://${ensName}`).hostname;
+    return url.protocol === "https:" &&
+      !url.username &&
+      !url.password &&
+      !url.port &&
+      DNSLINK_DOMAIN.test(url.hostname) &&
+      url.hostname !== self &&
+      !url.hostname.startsWith(`${self}.`)
+      ? url.href
+      : null;
+  } catch {
+    return null;
+  }
+}
 
 function dnslinkDomainOrNull(
   request: IRequestContext,
@@ -250,6 +273,7 @@ export class EnsResolverService implements IEnsResolverService {
   private _arweaveResolver: IArweaveResolver;
   private _kuboApiService: IKuboApiService | null;
   private _nameServiceFactory: INameServiceFactory;
+  private _websiteRedirectConfig: IConfigurationEnsWebsiteRedirect | null;
 
   constructor(
     logger: ILoggerService,
@@ -257,12 +281,14 @@ export class EnsResolverService implements IEnsResolverService {
     arweaveResolver: IArweaveResolver,
     kuboApiService: IKuboApiService | null,
     nameServiceFactory: INameServiceFactory,
+    websiteRedirectConfig?: IConfigurationEnsWebsiteRedirect | null,
   ) {
     this._logger = logger;
     this._cacheService = cacheService;
     this._arweaveResolver = arweaveResolver;
     this._kuboApiService = kuboApiService;
     this._nameServiceFactory = nameServiceFactory;
+    this._websiteRedirectConfig = websiteRedirectConfig || null;
   }
   //uncached internal implementation
   private async _resolveEns(
@@ -282,6 +308,24 @@ export class EnsResolverService implements IEnsResolverService {
           contentHash: contentHash,
         },
       });
+
+      if (
+        contentHash === null &&
+        nameService.getWebsite &&
+        this._websiteRedirectConfig?.getConfigEnsWebsiteRedirect().getEnabled()
+      ) {
+        const website = await nameService.getWebsite(request, hostname);
+        const url = website && websiteUrlOrNull(website, hostname);
+        if (url) {
+          return {
+            record: {
+              _tag: "WebsiteRecord",
+              url,
+            },
+            resolverExists: true,
+          };
+        }
+      }
 
       if (!contentHash || contentHash._tag === "NoResolver") {
         return {
