@@ -4,6 +4,12 @@ export interface IConfigurationEnsSocials {
   };
 }
 
+export interface IConfigurationEnsWebsiteRedirect {
+  getConfigEnsWebsiteRedirect: () => {
+    getEnabled: () => boolean;
+  };
+}
+
 export interface IConfigurationIpfs {
   getConfigIpfsBackend: () => {
     getBackend: () => string;

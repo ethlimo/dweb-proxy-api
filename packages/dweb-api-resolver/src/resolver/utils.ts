@@ -305,6 +305,12 @@ export const recordToProxyRecord = async (
       XContentLocation: record.uri,
       XContentPath: "/",
     };
+  } else if (record._tag === "WebsiteRecord") {
+    return {
+      ...record,
+      XContentLocation: record.url,
+      XContentPath: "/",
+    };
   } else if (record._tag === "DataUrlRecord") {
     const encoding = Buffer.from(JSON.stringify(record.data)).toString(
       "base64url",

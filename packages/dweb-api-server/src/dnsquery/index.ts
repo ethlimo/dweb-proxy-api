@@ -491,6 +491,8 @@ const recordToDnslink = (
     )}`;
   } else if (result._tag === "DataUriRecord") {
     return null;
+  } else if (result._tag === "WebsiteRecord") {
+    return null;
   } else if (result._tag === "DataUrlRecord") {
     return null;
   }

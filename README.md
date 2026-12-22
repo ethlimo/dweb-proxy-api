@@ -35,6 +35,7 @@ __Gateway request flow__
 | `CACHE_TTL`     | `"300"`      |   TTL to persist resolved records |
 | `ROUTER_ENABLED` | `"true"` | Set to `"false"` to not start the proxy (`LISTEN_PORT`), DoH (`DNSQUERY_*`) and `/ask` (`ASK_*`) listeners. Only the Data URL server (`DATAURL_ENABLED`) can still run. |
 | `ENS_SOCIALS_ENDPOINT_ENABLED` | `"false"` | When `"true"`, names that have a resolver but no contenthash are redirected to a socials profile page, and `/ask` allows certificates for them. |
+| `ENS_WEBSITE_REDIRECT_ENABLED` | `"false"` | When `"true"`, a name that has a resolver and no contenthash, but a `url` text record with a plain `https://` address on a public domain, is redirected there (`302`), and `/ask` allows certificates for it. Takes precedence over the socials redirect. Costs one more lookup for names without a contenthash. |
 | `LOG_TIMESTAMP` | `"false"` | Set to `"true"` to add a `timestamp` field to every JSON log line. |
 | `ETH_RPC_ENDPOINT` | `"http://192.168.1.7:8845"` | Primary RPC provider FQDN for ENS resolution. A name without a resolver is a normal "not found" result (and `/ask` answers `404` for it), not an error. RPC errors are still errors and are not cached as missing names. |
 | `ETH_RPC_ENDPOINT_FAILOVER_PRIMARY` | `null` | First failover RPC provider FQDN. |

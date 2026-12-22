@@ -32,6 +32,10 @@ export interface INameService {
     DecodedCodecString | DecodedDataUri | DecodedDataUrl | NoResolver | null
   >;
 
+  // The name's "url" text record, or null when it has none. Optional: a name
+  // service without text records leaves it out.
+  getWebsite?(request: IRequestContext, name: string): Promise<string | null>;
+
   getChainId(): number;
 }
 

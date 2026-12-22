@@ -221,6 +221,16 @@ export class EnsService implements INameService, IDataUrlResolverService {
     );
     return res;
   }
+  async getWebsite(
+    _request: IRequestContext,
+    name: string,
+  ): Promise<string | null> {
+    // ethers returns null for a resolver without text records; RPC errors are
+    // still thrown, so an outage is never cached as "no website".
+    const resolver = await findResolver(this.provider, name);
+    return (await resolver?.getText("url")) || null;
+  }
+
   async init(): Promise<void> {
     const chainid = await this.provider.getNetwork().then((network) => {
       return network.chainId;
